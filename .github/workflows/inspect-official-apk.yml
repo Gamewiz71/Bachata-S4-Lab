@@ -1,0 +1,62 @@
+name: Inspect official Bachata APK (read-only)
+
+on:
+  push:
+    branches: [apk-inspect]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download and verify official release APK and JADX
+        run: |
+          mkdir -p inspection inputs
+          curl --fail --location --retry 3 --output inputs/bachatas4-0.2.8-release.apk \
+            https://github.com/JICA98/Bachata-S4/releases/download/v0.2.8/bachatas4-0.2.8-release.apk
+          echo '484c11d66e236a62b2e88e9c6013bd4eaa50dcf1793ad62594aad9bfadab3b9f  inputs/bachatas4-0.2.8-release.apk' | sha256sum -c
+          curl --fail --location --retry 3 --output inputs/jadx.zip \
+            https://github.com/skylot/jadx/releases/download/v1.5.2/jadx-1.5.2.zip
+          echo '5a8b480839c9c61527895d81d5572182279d973abe112047417f237df958a3aa  inputs/jadx.zip' | sha256sum -c
+          unzip -q inputs/jadx.zip -d inputs/jadx
+      - name: Inventory APK and inspect native ELF binaries without executing them
+        run: |
+          python3 runtime/lab/inspect_apk.py inputs/bachatas4-0.2.8-release.apk inspection
+          if command -v apkanalyzer >/dev/null; then
+            apkanalyzer manifest application-id inputs/bachatas4-0.2.8-release.apk > inspection/application-id.txt || echo "Application ID unavailable" >> inspection/application-id.txt
+            apkanalyzer manifest version-name inputs/bachatas4-0.2.8-release.apk > inspection/version-name.txt || echo "Version unavailable" >> inspection/version-name.txt
+            apkanalyzer dex packages --defined-only inputs/bachatas4-0.2.8-release.apk > inspection/dex-packages.txt || echo "DEX package enumeration unavailable" >> inspection/dex-packages.txt
+          fi
+      - name: Decompile DEX for local static analysis (no resources)
+        run: |
+          set +e
+          timeout 420 bash inputs/jadx/bin/jadx -j 4 --no-res -d inputs/jadx-output \
+            inputs/bachatas4-0.2.8-release.apk > inspection/jadx.log 2>&1
+          rc=$?
+          set -e
+          echo "$rc" > inspection/jadx-exit-code.txt
+          python3 runtime/lab/inspect_apk.py --summarize-dex inputs/jadx-output/sources inspection
+      - name: Present inspection summary
+        if: always()
+        run: |
+          if test -f inspection/summary.md; then cat inspection/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+          if test -f inspection/dex-summary.md; then cat inspection/dex-summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload diagnostic inventory and analysis (not extracted app assets)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bachata-v0.2.8-static-inspection
+          path: inspection/
+          if-no-files-found: warn
+          retention-days: 14
