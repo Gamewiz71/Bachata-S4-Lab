@@ -144,6 +144,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Remove unused SDL sample wrapper from Android build checkout
+        run: |
+          test -f android/BachataS4/gradle/wrapper/gradle-wrapper.jar
+          rm -f externals/sdl3/android-project/gradle/wrapper/gradle-wrapper.jar
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false
