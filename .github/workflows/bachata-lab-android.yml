@@ -1,8 +1,10 @@
 name: Bachata Lab Android baseline
 
 on:
-  # Manual only: development commits must not start an APK build.
   workflow_dispatch:
+  push:
+    branches: [android-baseline]
+    paths: ['.github/workflows/bachata-lab-android.yml']
 
 permissions:
   contents: read
