@@ -67,12 +67,14 @@ jobs:
           key: bachata-native-v1-${{ steps.fingerprint.outputs.toolchain }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             bachata-native-v1-${{ steps.fingerprint.outputs.toolchain }}-
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        continue-on-error: true
         id: runtime_bundle
         with:
           path: lab-runtime.tar.gz
           key: bachata-runtime-v1-${{ steps.fingerprint.outputs.toolchain }}-${{ hashFiles('src/**', 'externals/**', 'runtime/**', 'CMakeLists.txt', 'cmake/**', '.gitmodules', 'lab-results/submodules.txt', 'android/BachataS4/core/runtime/**') }}
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        continue-on-error: true
         id: box64_host
         if: steps.runtime_bundle.outputs.cache-hit != 'true'
         with:
@@ -96,6 +98,20 @@ jobs:
             runtime/build/fexcore-smoke-stage/bin/fexcore-smoke \
             runtime/build/fexcore-smoke-stage/bin/fexcore-guest-harness
           sha256sum lab-runtime.tar.gz > lab-results/runtime-sha256.txt
+      - name: Save verified runtime bundle
+        if: success() && steps.runtime_bundle.outputs.cache-hit != 'true' && steps.runtime_bundle.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: lab-runtime.tar.gz
+          key: ${{ steps.runtime_bundle.outputs.cache-primary-key }}
+      - name: Save Box64 host stage
+        if: success() && steps.runtime_bundle.outputs.cache-hit != 'true' && steps.box64_host.outputs.cache-hit != 'true' && steps.box64_host.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: runtime/build/box64-host-stage
+          key: ${{ steps.box64_host.outputs.cache-primary-key }}
       - name: Record compiler cache statistics
         if: always()
         run: |
@@ -103,6 +119,7 @@ jobs:
           if command -v ccache >/dev/null; then ccache --show-stats | tee lab-results/ccache.txt; fi
       - name: Save completed compilation units, including after a failure
         if: always() && steps.cache.outcome == 'success'
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: /tmp/bachata-ccache
