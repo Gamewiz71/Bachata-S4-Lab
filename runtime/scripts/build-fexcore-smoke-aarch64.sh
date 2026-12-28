@@ -73,7 +73,11 @@ git -C "${FEX_SOURCE}" apply --check "${PATCH_PATH}"
 git -C "${FEX_SOURCE}" apply "${PATCH_PATH}"
 PATCH_APPLIED=1
 
+# FEX already supplies its own ccache RULE_LAUNCH_COMPILE. A second compiler
+# launcher makes ccache try to invoke itself as the compiler.
 cmake -S "${FEX_SOURCE}" -B "${BUILD_DIR}" -G Ninja \
+  -DCMAKE_C_COMPILER_LAUNCHER:STRING= \
+  -DCMAKE_CXX_COMPILER_LAUNCHER:STRING= \
   -DCMAKE_SYSTEM_NAME=Linux \
   -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
   -DCMAKE_C_COMPILER=clang \
