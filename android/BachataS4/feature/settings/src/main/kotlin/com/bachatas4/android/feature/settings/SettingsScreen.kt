@@ -530,6 +530,9 @@ private fun SettingsTabBody(
                 contentPadding = PaddingValues(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (activeTab == "Runtime") {
+                    item { LabDiagnosticsPanel(appliesNextLaunch) }
+                }
                 if (state.runtime != SettingsRuntime.BOX64 || box64Selected) {
                     item {
                         Row(

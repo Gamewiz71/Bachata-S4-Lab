@@ -66,6 +66,10 @@ class RuntimeLaunchProfileProvider internal constructor(
                 }
             }
         val validated = Box64EnvironmentCodec.decode(Box64EnvironmentCodec.encode(environment)).toMutableMap()
+        // Catalog defaults are otherwise not passed to the runtime. Allow an explicit
+        // per-game/global setting to override the persistent translation cache.
+        validated.putIfAbsent("BOX64_DYNACACHE", "1")
+        validated.putIfAbsent("BOX64_DYNACACHE_LIMIT", "2048")
         profile.box64Preset.environmentValue?.let { validated["BOX64_PROFILE"] = it }
         return validated
     }

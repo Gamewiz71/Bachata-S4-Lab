@@ -169,8 +169,8 @@ class RuntimeProbeLauncher {
         val process = processBuilder(request).start()
         val output = StringBuilder()
         val reader = Thread {
-            readProcessOutput(process.inputStream, output)
-        }.apply { start() }
+            runCatching { readProcessOutput(process.inputStream, output) }
+        }.apply { isDaemon = true; start() }
 
         if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
             process.destroyForcibly()
@@ -184,7 +184,13 @@ class RuntimeProbeLauncher {
                 },
             )
         }
-        reader.join()
+        // A descendant can retain the output pipe after the probe exits.
+        reader.join(READER_JOIN_MILLIS)
+        if (reader.isAlive) {
+            process.inputStream.close()
+            reader.join(READER_JOIN_MILLIS)
+            check(!reader.isAlive) { "Runtime probe output did not close" }
+        }
         return RuntimeProbeResult(process.exitValue(), output.toString())
     }
 

@@ -20,7 +20,11 @@ object ProfileTransfer {
             .getOrElse { throw IllegalArgumentException("Invalid runtime profile JSON: ${it.message}", it) }
         require(profile.schemaVersion <= CURRENT_SCHEMA_VERSION) { "Profile schema is newer than supported" }
         require(profile.schemaVersion >= 0) { "Invalid profile schema" }
-        return sanitize(profile.copy(schemaVersion = CURRENT_SCHEMA_VERSION), specs)
+        val sanitized = sanitize(profile.copy(schemaVersion = CURRENT_SCHEMA_VERSION), specs)
+        // Reject invalid recognized values before they reach the persisted game profile.
+        com.bachatas4.android.runtime.settings.RuntimeProfileResolver(specs)
+            .resolve(RuntimeProfile(), sanitized)
+        return sanitized
     }
 
     private fun sanitize(profile: RuntimeProfile, specs: List<RuntimeSettingSpec>): RuntimeProfile {

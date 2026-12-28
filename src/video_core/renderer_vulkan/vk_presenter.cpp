@@ -30,6 +30,9 @@
 #include <csetjmp>
 #include <cstring>
 #include <ctime>
+#include <cstdlib>
+#include <cstdint>
+#include <string_view>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
@@ -868,12 +871,46 @@ Frame* Presenter::PrepareBlankFrame(bool present_thread) {
     return frame;
 }
 
+#ifdef ENABLE_BACHATA_RUNTIME
+namespace {
+using LabClock = std::chrono::steady_clock;
+struct LabPresentBatch {
+    unsigned count{}, failures{};
+    std::array<int64_t, 4> sum{}, peak{};
+    void record(std::array<LabClock::time_point, 5> t, bool ok) {
+        ++count;
+        failures += !ok;
+        for (size_t i = 0; i < sum.size(); ++i) {
+            const auto us = std::chrono::duration_cast<std::chrono::microseconds>(t[i+1] - t[i]).count();
+            sum[i] += us;
+            peak[i] = std::max(peak[i], static_cast<int64_t>(us));
+        }
+        if (count < 32) return;
+        LOG_INFO(Render_Vulkan,
+            "BACHATA_LAB_PRESENT frames={} failures={} avg_us acquire={} record={} submit={} present={} max_us acquire={} record={} submit={} present={}",
+            count, failures, sum[0]/count, sum[1]/count, sum[2]/count, sum[3]/count,
+            peak[0], peak[1], peak[2], peak[3]);
+        *this = {};
+    }
+};
+} // namespace
+#endif
+
 void Presenter::Present(Frame* frame, bool is_reusing_frame) {
+#ifdef ENABLE_BACHATA_RUNTIME
+    static const bool lab_enabled = [] {
+        const auto* value = std::getenv("BACHATA_LAB_DIAGNOSTICS");
+        return value && std::string_view{value} == "1";
+    }();
+    static const auto lab_start = LabClock::now();
+    const auto lab_begin = LabClock::now();
+    const bool capture_lab = lab_enabled && lab_begin - lab_start < std::chrono::seconds(60);
+    thread_local LabPresentBatch lab_batch;
+#endif
     static std::atomic_uint32_t present_traces{};
     const u32 trace_id = present_traces.fetch_add(1, std::memory_order_relaxed);
-    // Log first 64, then every 16th, always around suspected 32-present boundary.
-    const bool trace = trace_id < 64 || (trace_id % 16u) == 0u ||
-                       (trace_id >= 28 && trace_id <= 40);
+    // Preserve the first 64 startup traces, then reduce log churn on the hot path.
+    const bool trace = trace_id < 64 || (trace_id % 256u) == 0u;
     // Free the frame for reuse
     const auto free_frame = [&] {
         if (!is_reusing_frame) {
@@ -894,6 +931,12 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
         if (!swapchain.AcquireNextImage()) {
             // User resizes the window too fast and GPU can't keep up. Skip this frame.
             LOG_WARNING(Render_Vulkan, "Skipping frame!");
+#ifdef ENABLE_BACHATA_RUNTIME
+            if (capture_lab) {
+                auto failed = LabClock::now();
+                lab_batch.record({lab_begin, failed, failed, failed, failed}, false);
+            }
+#endif
             free_frame();
             return;
         }
@@ -908,6 +951,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
                  frame ? frame->ready_tick : 0);
     }
 
+#ifdef ENABLE_BACHATA_RUNTIME
+    const auto lab_acquired = LabClock::now();
+#endif
     // Reset fence for queue submission. Do it here instead of GetRenderFrame() because we may
     // skip frame because of slow swapchain recreation. If a frame skip occurs, we skip signal
     // the frame's present fence and future GetRenderFrame() call will hang waiting for this frame.
@@ -1129,7 +1175,13 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
     info.AddWait(frame->ready_semaphore, frame->ready_tick);
     info.AddSignal(swapchain.GetPresentReadySemaphore());
     info.AddSignal(frame->present_done);
+#ifdef ENABLE_BACHATA_RUNTIME
+    const auto lab_recorded = LabClock::now();
+#endif
     scheduler.Flush(info);
+#ifdef ENABLE_BACHATA_RUNTIME
+    const auto lab_submitted = LabClock::now();
+#endif
     if (trace) {
         LOG_INFO(Render_Vulkan, "BACHATA_PRESENT_TRACE id={} stage=flush_done", trace_id);
     }
@@ -1138,6 +1190,12 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
         const bool presented = swapchain.Present();
+#ifdef ENABLE_BACHATA_RUNTIME
+        if (capture_lab) {
+            // CPU-side API wall times; not GPU timer query values.
+            lab_batch.record({lab_begin, lab_acquired, lab_recorded, lab_submitted, LabClock::now()}, presented);
+        }
+#endif
         if (trace) {
             LOG_INFO(Render_Vulkan, "BACHATA_PRESENT_TRACE id={} stage=present_done ok={}", trace_id,
                      presented);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <exception>
+#include <chrono>
 #include <ranges>
 
 #include "common/hash.h"
@@ -312,12 +313,12 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .max_cull_distances = instance_.GetMaxCullDistances(),
         .max_combined_clip_and_cull_distances = instance_.GetMaxCombinedClipAndCullDistances(),
     };
-    WarmUp();
-
+    // WarmUp constructs pipelines using *pipeline_cache. Create it first.
     auto [cache_result, cache] = instance.GetDevice().createPipelineCacheUnique({});
     ASSERT_MSG(cache_result == vk::Result::eSuccess, "Failed to create pipeline cache: {}",
                vk::to_string(cache_result));
     pipeline_cache = std::move(cache);
+    WarmUp();
 }
 
 PipelineCache::~PipelineCache() = default;
@@ -331,6 +332,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
         const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(graphics_key);
         LOG_INFO(Render_Vulkan, "Compiling graphics pipeline {:#x}", pipeline_hash);
 
+        const auto compile_start = std::chrono::steady_clock::now();
         GraphicsPipeline::SerializationSupport sdata{};
         try {
             if (const auto* vs = infos[u32(Shader::LogicalStage::Vertex)]) {
@@ -355,6 +357,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
             return nullptr;
         }
 
+        const auto compile_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - compile_start).count();
+        LOG_INFO(Render_Vulkan, "BACHATA_LAB_PIPELINE kind=graphics key={:#x} compile_ms={}", pipeline_hash, compile_ms);
         RegisterPipelineData(graphics_key, pipeline_hash, sdata);
         ++num_new_pipelines;
 
@@ -380,10 +385,14 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
         const auto pipeline_hash = std::hash<ComputePipelineKey>{}(compute_key);
         LOG_INFO(Render_Vulkan, "Compiling compute pipeline {:#x}", pipeline_hash);
 
+        const auto compile_start = std::chrono::steady_clock::now();
         ComputePipeline::SerializationSupport sdata{};
         it.value() = std::make_unique<ComputePipeline>(instance, scheduler, desc_heap, profile,
                                                        *pipeline_cache, compute_key, *infos[0],
                                                        modules[0], sdata, false);
+        const auto compile_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - compile_start).count();
+        LOG_INFO(Render_Vulkan, "BACHATA_LAB_PIPELINE kind=compute key={:#x} compile_ms={}", pipeline_hash, compile_ms);
         RegisterPipelineData(compute_key, sdata);
         ++num_new_pipelines;
 

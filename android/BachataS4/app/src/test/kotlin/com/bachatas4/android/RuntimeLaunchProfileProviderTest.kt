@@ -140,7 +140,8 @@ class RuntimeLaunchProfileProviderTest {
         assertEquals(ValueSource.COMPATIBILITY, resolved.settings.getValue(devKit.id).source)
         assertEquals(JsonPrimitive(false), resolved.settings.getValue(devKit.id).value)
         assertEquals(
-            mapOf("BOX64_LOG" to "2", "BOX64_PROFILE" to "default"),
+            mapOf("BOX64_LOG" to "2", "BOX64_PROFILE" to "default", "BOX64_DYNACACHE" to "1",
+                 "BOX64_DYNACACHE_LIMIT" to "2048"),
             provider.box64Environment(resolved),
         )
     }

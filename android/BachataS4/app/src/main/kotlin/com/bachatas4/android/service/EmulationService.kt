@@ -28,6 +28,7 @@ import com.bachatas4.android.runtime.diagnostics.DiagnosticReportIds
 import com.bachatas4.android.runtime.diagnostics.ProcessRole
 import com.bachatas4.android.runtime.diagnostics.ProcessTerminationClassifier
 import com.bachatas4.android.runtime.diagnostics.SessionLog
+import com.bachatas4.android.runtime.diagnostics.LabDiagnostics
 import com.bachatas4.android.runtime.config.ShadPs4ConfigManager
 import com.bachatas4.android.runtime.display.WinlatorEmbeddedXServer
 import com.bachatas4.android.runtime.install.RuntimeInstaller
@@ -138,6 +139,16 @@ class EmulationService : Service() {
         val reportId = DiagnosticReportIds.generate()
         val outputFile = sessionLog.backendLog.toFile()
         val telemetryReporter = FrameTelemetryReporter()
+        ManagedSession.resetFrameTelemetry()
+        val labSampler = scope.launch {
+            try {
+                LabDiagnostics.capture(applicationContext, sessionLog.directory) { checkpointStore.lastCheckpoint?.name }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                runCatching { sessionLog.warning("Lab", "sampling unavailable: ${error.javaClass.simpleName}") }
+            }
+        }
         var firstFrameReached = false
         var processStartUtc: String? = null
         var processEndUtc: String? = null
@@ -161,6 +172,16 @@ class EmulationService : Service() {
             require(gameRoot.toPath().startsWith(gamesRoot.toPath())) { "Game path escapes app storage" }
             val eboot = File(gameRoot, "eboot.bin")
             require(eboot.isFile) { "Imported eboot.bin is missing" }
+            // LSX4 loader snapshot: only header metadata, no content or secrets.
+            runCatching {
+                val h = ByteArray(32)
+                java.io.DataInputStream(eboot.inputStream()).use { it.readFully(h) }
+                val b = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                val elf = h[0] == 0x7f.toByte() && h[1] == 'E'.code.toByte() &&
+                    h[2] == 'L'.code.toByte() && h[3] == 'F'.code.toByte()
+                sessionLog.info("Lab", "gameBytes=${eboot.length()} elf=$elf type=${b.getShort(16).toInt() and 0xffff} machine=${b.getShort(18).toInt() and 0xffff} sfo=${File(gameRoot, "sce_sys/param.sfo").isFile} titleLibc=${File(gameRoot, "sce_module/libc.prx").isFile}")
+            }
+            sessionLog.info("Lab", LabDiagnostics.deviceLine(applicationContext))
             sessionLog.info("Content", "validated game root and eboot.bin")
             gameTitle = gameId
             val launchProfile = launchProfileProvider.resolve(gameId)
@@ -278,9 +299,20 @@ class EmulationService : Service() {
             } else {
                 emptyMap()
             }
+            // Separate caches by core revision, guest backend, driver and OS build.
+            // Existing HOME remains unchanged, so saves and configuration stay put.
+            val cacheKey = MessageDigest.getInstance("SHA-256").digest(
+                listOf(BuildConfig.SOURCE_COMMIT, installedRuntime.fileName.toString(),
+                    driverConfiguration.driverProfileId, Build.FINGERPRINT, guestBackend.name)
+                    .joinToString("|").toByteArray(Charsets.UTF_8)
+            ).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            val persistentCache = File(filesDir, "runtime-caches/$cacheKey").apply { mkdirs() }
+            sessionLog.info("Lab", "cacheNamespace=$cacheKey cacheDirReady=${persistentCache.isDirectory}")
             val environment = runtimeEnvironment(installedRuntime, runtimeHome, socketRoot, xServer.display) +
                 driverConfiguration.environment + backendEnvironment +
-                stagingDiagEnvironment(maliGpuOptimizations = launchProfile.maliGpuOptimizations)
+                stagingDiagEnvironment(maliGpuOptimizations = launchProfile.maliGpuOptimizations) +
+                mapOf("XDG_CACHE_HOME" to persistentCache.path, "MESA_SHADER_CACHE_DIR" to persistentCache.path,
+                    "BACHATA_LAB_CACHE_KEY" to cacheKey, "BACHATA_LAB_DIAGNOSTICS" to "1")
             if (launchProfile.maliGpuOptimizations) {
                 sessionLog.info("Runtime", "maliGpuOptimizations=true")
             }
@@ -321,7 +353,9 @@ class EmulationService : Service() {
             // CONTEXT_READY is observed by the Android server when the real packaged client
             // connects (Task 5 probe / game Vulkan init). Do not block control-socket accept.
             val acceptFuture = acceptExecutor.submit<LocalSocket> { serverSocket.accept() }
+            val handshakeDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
             while (clientSocket == null) {
+                check(System.nanoTime() < handshakeDeadline) { "Backend control handshake timed out (60 seconds)" }
                 clientSocket = try {
                     acceptFuture.get(ACCEPT_POLL_MILLIS, TimeUnit.MILLISECONDS)
                 } catch (_: TimeoutException) {
@@ -461,7 +495,15 @@ class EmulationService : Service() {
             }
         } catch (error: Exception) {
             processEndUtc = Instant.now().toString()
-            val childOutput = runCatching { outputFile.readLines().takeLast(MAX_ERROR_LOG_LINES).joinToString(" | ") }
+            val childOutput = runCatching {
+                java.io.RandomAccessFile(outputFile, "r").use { file ->
+                    val count = minOf(file.length(), 128L * 1024).toInt()
+                    file.seek(file.length() - count)
+                    val bytes = ByteArray(count)
+                    file.readFully(bytes)
+                    bytes.toString(Charsets.UTF_8).lineSequence().toList().takeLast(MAX_ERROR_LOG_LINES).joinToString(" | ")
+                }
+            }
                 .getOrDefault("")
             val detail = listOfNotNull(error.message, childOutput.ifBlank { null }).joinToString(": ")
             sessionLog.error("Session", "${error.javaClass.simpleName}: ${error.message.orEmpty()}")
@@ -492,7 +534,15 @@ class EmulationService : Service() {
                 statePublished = true
             }
         } finally {
-            runtimeRoot?.resolve(".local/share/shadPS4/log/shad_log.txt")?.let { internalLog ->
+            labSampler.cancel()
+            File(filesDir, "runtime-home/.local/share/shadPS4/log/shad_log.txt").toPath().takeIf { it.toFile().isFile }
+                ?.let { internalLog ->
+                    runCatching { java.nio.file.Files.copy(internalLog,
+                        sessionLog.directory.resolve("shadps4-internal.log"), StandardCopyOption.REPLACE_EXISTING) }
+                }
+            runtimeRoot?.resolve(".local/share/shadPS4/log/shad_log.txt")?.takeUnless {
+                sessionLog.directory.resolve("shadps4-internal.log").toFile().isFile
+            }?.let { internalLog ->
                 runCatching {
                     if (internalLog.toFile().isFile) {
                         java.nio.file.Files.copy(

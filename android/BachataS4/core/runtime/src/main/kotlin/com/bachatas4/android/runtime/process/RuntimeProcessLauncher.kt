@@ -188,6 +188,8 @@ class RuntimeProcessLauncher(
             "BACHATA_VORTEK_PROC_AUDIT",
             "BACHATA_VORTEK_TRACE_BIND_VERTEX_BUFFERS",
             "BACHATA_FEX_TRACE_SIGSYS",
+            "BACHATA_LAB_CACHE_KEY",
+            "BACHATA_LAB_DIAGNOSTICS",
             // Guest staging / Mali freeflight (see staging_diag.h).
             "BACHATA_MALI_GPU_OPT",
             "BACHATA_STAGING_VERBOSE",

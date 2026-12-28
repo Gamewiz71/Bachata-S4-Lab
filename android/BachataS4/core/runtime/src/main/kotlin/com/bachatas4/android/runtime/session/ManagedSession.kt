@@ -17,6 +17,15 @@ data class RuntimeSurface(
 
 data class FrameTelemetry(val fps: Float = 0f, val frameTimeMs: Float = 0f)
 
+data class LabFrameSample(
+    val presentedEvents: Long,
+    val intervals: Int,
+    val p95Ms: Double,
+    val p99Ms: Double,
+    val onePercentLowFps: Double,
+    val gapsOver50Ms: Int,
+)
+
 sealed interface ManagedSessionState {
     data object Idle : ManagedSessionState
     data class Preparing(val stage: String) : ManagedSessionState
@@ -59,6 +68,32 @@ object ManagedSession {
     private val mutableFrameTelemetry = MutableStateFlow(FrameTelemetry())
     private val frameTimes = ArrayDeque<Long>()
     private var lastFrameNanos: Long? = null
+    private var presentedEvents = 0L
+    private var intervalWindow = ArrayDeque<Long>()
+
+    @Synchronized
+    fun resetFrameTelemetry() {
+        frameTimes.clear()
+        intervalWindow.clear()
+        lastFrameNanos = null
+        presentedEvents = 0L
+        mutableFrameTelemetry.value = FrameTelemetry()
+    }
+
+    /** Samples are control-socket frame events, not GPU timestamp queries. */
+    @Synchronized
+    fun labFrameSample(): LabFrameSample {
+        val sorted = intervalWindow.sorted()
+        fun quantile(q: Double): Double {
+            if (sorted.isEmpty()) return 0.0
+            return sorted[(kotlin.math.ceil(sorted.size * q).toInt() - 1).coerceIn(0, sorted.lastIndex)] / 1e6
+        }
+        val slowCount = kotlin.math.ceil(sorted.size * 0.01).toInt()
+        val slowMean = if (slowCount == 0) 0.0 else sorted.takeLast(slowCount).average()
+        return LabFrameSample(presentedEvents, sorted.size, quantile(0.95), quantile(0.99),
+            if (slowMean > 0) 1e9 / slowMean else 0.0,
+            sorted.count { it > 50_000_000L })
+    }
     val surface: StateFlow<RuntimeSurface?> = mutableSurface
     val state: StateFlow<ManagedSessionState> = mutableState
     val frameTelemetry: StateFlow<FrameTelemetry> = mutableFrameTelemetry
@@ -80,9 +115,17 @@ object ManagedSession {
     }
     @Synchronized
     fun recordPresentedFrame(nowNanos: Long = System.nanoTime()) {
-        if (lastFrameNanos?.let { nowNanos <= it } == true) frameTimes.clear()
+        val last = lastFrameNanos
+        if (last != null && nowNanos <= last) {
+            resetFrameTelemetry()
+        } else if (last != null) {
+            intervalWindow.addLast(nowNanos - last)
+            if (intervalWindow.size > 300) intervalWindow.removeFirst()
+        }
+        presentedEvents++
         lastFrameNanos = nowNanos
         frameTimes.addLast(nowNanos)
+        if (frameTimes.size > 1024) frameTimes.removeFirst()
         val cutoff = nowNanos - 1_000_000_000L
         while (frameTimes.firstOrNull()?.let { it < cutoff } == true) frameTimes.removeFirst()
         val intervals = frameTimes.size - 1

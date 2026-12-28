@@ -114,6 +114,9 @@ class RuntimeProfileResolver(
         }
         require(valid) { "Invalid value for ${spec.id}" }
         val number = primitive?.doubleOrNull
+        if (spec.kind == SettingKind.INTEGER || spec.kind == SettingKind.DECIMAL) {
+            require(number != null && number.isFinite()) { "Non-finite value for ${spec.id}" }
+        }
         require(number == null || spec.minimum == null || number >= spec.minimum) { "Value below minimum for ${spec.id}" }
         require(number == null || spec.maximum == null || number <= spec.maximum) { "Value above maximum for ${spec.id}" }
     }

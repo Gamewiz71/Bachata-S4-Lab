@@ -127,6 +127,7 @@ class DiagnosticBundleBuilder(
         )
         prepareFile("runtime.log", "session.runtime", sessionDir.resolve("runtime.log"), required = false)
         prepareFile("session.json", "session.metadata", sessionDir.resolve("session.json"), required = false)
+        prepareFile("lab-samples.csv", "session.lab-samples", sessionDir.resolve("lab-samples.csv"), required = false)
 
         val processExit = context.termination
         prepareText(
