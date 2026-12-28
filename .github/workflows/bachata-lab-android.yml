@@ -47,7 +47,7 @@ jobs:
           mkdir -p lab-results
           bash runtime/scripts/install-debian-runtime-deps.sh 2>&1 | tee lab-results/debian-dependencies.log
           apt-get install -y --no-install-recommends ccache
-          ccache --set-config=max_size=4G
+          ccache --set-config=max_size=8G
           ccache --zero-stats
           dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > lab-results/debian-versions.tsv
       - name: Fingerprint build environment
@@ -68,8 +68,16 @@ jobs:
         with:
           path: lab-runtime.tar.gz
           key: bachata-runtime-v1-${{ steps.fingerprint.outputs.toolchain }}-${{ hashFiles('src/**', 'externals/**', 'runtime/**', 'CMakeLists.txt', 'cmake/**', '.gitmodules', 'lab-results/submodules.txt', 'android/BachataS4/core/runtime/**') }}
+      - uses: actions/cache@v4
+        id: box64_host
+        if: steps.runtime_bundle.outputs.cache-hit != 'true'
+        with:
+          path: runtime/build/box64-host-stage
+          key: bachata-box64-host-v1-${{ steps.fingerprint.outputs.toolchain }}-${{ hashFiles('runtime/scripts/build-box64-host.sh', 'runtime/patches/box64-*.patch', 'runtime/locks/**', 'lab-results/submodules.txt') }}
       - name: Build the real ARM64 and x86 runtime
         if: steps.runtime_bundle.outputs.cache-hit != 'true'
+        env:
+          BACHATA_SKIP_BOX64_BUILD: ${{ steps.box64_host.outputs.cache-hit == 'true' && '1' || '0' }}
         run: bash runtime/scripts/build-runtime-debian.sh 2>&1 | tee lab-results/runtime-build.log
       - name: Validate runtime and preserve compiled outputs
         if: steps.runtime_bundle.outputs.cache-hit != 'true'
