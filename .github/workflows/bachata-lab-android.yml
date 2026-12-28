@@ -172,16 +172,23 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false
-      - uses: actions/cache@v4
+      - name: Restore optional SDK cache
+        id: sdk_cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
         with:
           path: |
-            /usr/local/lib/android/sdk/ndk/30.0.14904198
-            /usr/local/lib/android/sdk/cmake/3.22.1
-            /usr/local/lib/android/sdk/platforms/android-37
-          key: bachata-sdk-linux-api37-ndk30.0.14904198-cmake3.22.1-v1
-      - name: Configure Android SDK command-line tools
+            /usr/local/lib/android/sdk/ndk/29.0.14206865
+            /usr/local/lib/android/sdk/cmake/3.31.5
+            /usr/local/lib/android/sdk/platforms/android-37.0
+            /usr/local/lib/android/sdk/build-tools/36.0.0
+          key: bachata-sdk-linux-api37.0-ndk29.0.14206865-cmake3.31.5-v2
+      - name: Audit and provision Android toolchain
+        id: sdk_audit
         run: |
           set -euo pipefail
+          mkdir -p lab-results
+          exec > >(tee lab-results/sdk.log) 2>&1
           sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
           if [[ ! -x "$manager" ]]; then
@@ -191,35 +198,88 @@ jobs:
           echo "$(dirname "$manager")" >> "$GITHUB_PATH"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$sdk/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          java -version
+          node --version
           "$manager" --version
-          set +o pipefail
-          yes | "$manager" --sdk_root="$sdk" --licenses > /dev/null
-          set -o pipefail
-      - name: Install pinned SDK, NDK and CMake
-        run: |
-          set -euo pipefail
-          command -v sdkmanager
-          sdkmanager --version
-          sdkmanager --channel=3 "platforms;android-37" "ndk;30.0.14904198" "cmake;3.22.1" 2>&1 | tee lab-results/sdk.log
-      - name: Build F-Droid debug APK and device diagnostics
+          for tool in unzip nm strings readelf; do command -v "$tool"; done
+          # Android 37 is published as android-37.0, not android-37.
+          packages=("platforms;android-37.0" "ndk;29.0.14206865" "cmake;3.31.5" "build-tools;36.0.0")
+          checks=("platforms/android-37.0/android.jar" "ndk/29.0.14206865/source.properties" "cmake/3.31.5/bin/cmake" "build-tools/36.0.0/aapt2")
+          missing=()
+          for i in "${!packages[@]}"; do
+            if [[ -s "$sdk/${checks[$i]}" ]]; then
+              echo "Already installed: ${packages[$i]}"
+            else
+              missing+=("${packages[$i]}")
+            fi
+          done
+          echo "downloaded=false" >> "$GITHUB_OUTPUT"
+          if (( ${#missing[@]} )); then
+            echo "downloaded=true" >> "$GITHUB_OUTPUT"
+            "$manager" --sdk_root="$sdk" --list --channel=0 > lab-results/sdk-available.txt
+            unavailable=()
+            for package in "${missing[@]}"; do
+              if ! awk -F '|' -v pkg="$package" '{ gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1); if ($1 == pkg) found=1 } END { exit !found }' lab-results/sdk-available.txt; then
+                unavailable+=("$package")
+              fi
+            done
+            if (( ${#unavailable[@]} )); then
+              printf 'Unavailable SDK package: %s\n' "${unavailable[@]}"
+              exit 1
+            fi
+            set +o pipefail
+            yes | "$manager" --sdk_root="$sdk" --licenses
+            set -o pipefail
+            "$manager" --sdk_root="$sdk" --channel=0 "${missing[@]}"
+          fi
+          for check in "${checks[@]}"; do test -s "$sdk/$check"; done
+          grep -F '29.0.14206865' "$sdk/ndk/29.0.14206865/source.properties"
+          "$sdk/cmake/3.31.5/bin/cmake" --version
+      - name: Preserve installed SDK even if Gradle fails later
+        if: success() && steps.sdk_audit.outputs.downloaded == 'true' && steps.sdk_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            /usr/local/lib/android/sdk/ndk/29.0.14206865
+            /usr/local/lib/android/sdk/cmake/3.31.5
+            /usr/local/lib/android/sdk/platforms/android-37.0
+            /usr/local/lib/android/sdk/build-tools/36.0.0
+          key: bachata-sdk-linux-api37.0-ndk29.0.14206865-cmake3.31.5-v2
+      - name: Verify Gradle and dependency metadata before native compilation
         run: |
           cd android/BachataS4
-          bash gradlew --no-daemon --build-cache :app:assembleFdroidDebug :app:assembleFdroidDebugAndroidTest -PVERSION_NAME=0.1.8-lab.1 2>&1 | tee ../../lab-results/gradle.log
+          bash gradlew --version 2>&1 | tee ../../lab-results/gradle-version.log
+          bash gradlew --build-cache :app:checkFdroidDebugAarMetadata -PVERSION_NAME=0.1.8-lab.1 2>&1 | tee ../../lab-results/gradle-preflight.log
+      - name: Build F-Droid debug APK
+        run: |
+          cd android/BachataS4
+          bash gradlew --build-cache :app:assembleFdroidDebug -PVERSION_NAME=0.1.8-lab.1 2>&1 | tee ../../lab-results/gradle.log
       - name: Verify the exact APK contains its real runtime
         run: |
           apk=android/BachataS4/app/build/outputs/apk/fdroid/debug/app-fdroid-debug.apk
           node runtime/tests/verify-apk-runtime.mjs "$apk" 2>&1 | tee lab-results/apk-verification.log
           mkdir -p lab-apk
           cp "$apk" lab-apk/Bachata-S4-Lab-0.1.8-1.apk
-          testapk=android/BachataS4/app/build/outputs/apk/androidTest/fdroid/debug/app-fdroid-debug-androidTest.apk
-          test -s "$testapk"
-          cp "$testapk" lab-apk/Bachata-S4-Lab-0.1.8-1-androidTest.apk
           sha256sum lab-apk/*.apk > lab-results/apk-sha256.txt
-      - name: Upload verified APK and instrumentation package
+      - name: Upload verified APK
         uses: actions/upload-artifact@v4
         with:
           name: Bachata-S4-Lab-0.1.8-1
-          path: lab-apk/*.apk
+          path: lab-apk/Bachata-S4-Lab-0.1.8-1.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Build device instrumentation APK
+        run: |
+          cd android/BachataS4
+          bash gradlew --build-cache :app:assembleFdroidDebugAndroidTest -PVERSION_NAME=0.1.8-lab.1 2>&1 | tee ../../lab-results/gradle-device-tests.log
+      - name: Upload device instrumentation APK separately
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bachata-S4-Lab-0.1.8-1-androidTest
+          path: android/BachataS4/app/build/outputs/apk/androidTest/fdroid/debug/*.apk
           if-no-files-found: error
           retention-days: 14
       - name: Keep Android build diagnostics
