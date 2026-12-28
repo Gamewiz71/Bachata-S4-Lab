@@ -180,7 +180,21 @@ jobs:
             /usr/local/lib/android/sdk/platforms/android-37
           key: bachata-sdk-linux-api37-ndk30.0.14904198-cmake3.22.1-v1
       - name: Configure Android SDK command-line tools
-        uses: android-actions/setup-android@v3
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          echo "$(dirname "$manager")" >> "$GITHUB_PATH"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          "$manager" --version
+          set +o pipefail
+          yes | "$manager" --sdk_root="$sdk" --licenses > /dev/null
+          set -o pipefail
       - name: Install pinned SDK, NDK and CMake
         run: |
           set -euo pipefail
