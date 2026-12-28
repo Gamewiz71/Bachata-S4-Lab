@@ -2,9 +2,6 @@ name: Bachata Lab Android baseline
 
 on:
   workflow_dispatch:
-  push:
-    branches: [android-baseline]
-    paths: ['.github/workflows/bachata-lab-android.yml']
 
 permissions:
   contents: read
@@ -66,9 +63,16 @@ jobs:
           key: bachata-native-v1-${{ steps.fingerprint.outputs.toolchain }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             bachata-native-v1-${{ steps.fingerprint.outputs.toolchain }}-
+      - uses: actions/cache@v4
+        id: runtime_bundle
+        with:
+          path: lab-runtime.tar.gz
+          key: bachata-runtime-v1-${{ steps.fingerprint.outputs.toolchain }}-${{ hashFiles('src/**', 'externals/**', 'runtime/**', 'CMakeLists.txt', 'cmake/**', '.gitmodules', 'lab-results/submodules.txt', 'android/BachataS4/core/runtime/**') }}
       - name: Build the real ARM64 and x86 runtime
+        if: steps.runtime_bundle.outputs.cache-hit != 'true'
         run: bash runtime/scripts/build-runtime-debian.sh 2>&1 | tee lab-results/runtime-build.log
       - name: Validate runtime and preserve compiled outputs
+        if: steps.runtime_bundle.outputs.cache-hit != 'true'
         run: |
           node runtime/tests/verify-runtime.mjs 2>&1 | tee lab-results/runtime-verification.log
           test -s android/BachataS4/app/src/main/assets/runtime/runtime.zip
@@ -135,6 +139,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/ndk/30.0.14904198
+            /usr/local/lib/android/sdk/cmake/3.22.1
+            /usr/local/lib/android/sdk/platforms/android-37
+          key: bachata-sdk-linux-api37-ndk30.0.14904198-cmake3.22.1-v1
       - name: Install pinned SDK, NDK and CMake
         run: |
           sdkmanager --channel=3 "platforms;android-37" "ndk;30.0.14904198" "cmake;3.22.1" 2>&1 | tee lab-results/sdk.log
