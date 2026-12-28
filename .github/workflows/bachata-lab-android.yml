@@ -37,6 +37,13 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - name: Register this checkout and its submodules as safe inside the container
+        run: |
+          while IFS= read -r -d '' gitmeta; do
+            git config --global --add safe.directory "$(dirname "$gitmeta")"
+          done < <(find "$GITHUB_WORKSPACE" -name .git -prune -print0)
+          git rev-parse HEAD
+          git submodule status --recursive >/dev/null
       - name: Install upstream Debian cross-build dependencies
         run: |
           mkdir -p lab-results
