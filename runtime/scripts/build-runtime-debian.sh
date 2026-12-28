@@ -23,7 +23,14 @@ if [[ ! -d "runtime/sources/vortek-client/.git" ]]; then
 fi
 
 runtime/scripts/build-shadps4-x86_64.sh
-runtime/scripts/build-box64-host.sh
+# Use the pinned Box64 source timestamp, independent of emulator core commits.
+export SOURCE_DATE_EPOCH="$(git -C runtime/sources/box64 show -s --format=%ct HEAD)"
+if ! runtime/scripts/build-box64-host.sh; then
+  if [[ "${BACHATA_SKIP_BOX64_BUILD:-0}" != 1 ]]; then exit 1; fi
+  echo "Cached Box64 rejected; rebuilding"
+  BACHATA_SKIP_BOX64_BUILD=0 runtime/scripts/build-box64-host.sh
+fi
+unset SOURCE_DATE_EPOCH
 bash runtime/scripts/build-shadps4-arm64.sh
 runtime/scripts/build-vortek-client.sh
 node runtime/scripts/stage-debian-runtime.mjs
