@@ -3,6 +3,8 @@
 
 #include <exception>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <ranges>
 
 #include "common/hash.h"
@@ -29,6 +31,35 @@ using Shader::Output;
 using Shader::Stage;
 
 constexpr static auto SpirvVersion1_6 = 0x00010600U;
+
+namespace {
+constexpr std::size_t MaxDriverCacheBytes = 16 * 1024 * 1024;
+bool UseDriverCache() {
+#ifdef ENABLE_BACHATA_RUNTIME
+    // Vortek is a remote Vulkan transport. Do not assume it supports
+    // driver-specific pipeline cache serialization.
+    return EmulatorSettings.IsPipelineCacheEnabled() &&
+           !EmulatorSettings.IsPipelineCacheArchived() &&
+           std::getenv("BACHATA_VORTEK_SOCKET") == nullptr;
+#else
+    return false;
+#endif
+}
+std::string DriverCacheName(const Instance& instance) {
+    return fmt::format("driver-v1-{:08x}-{:08x}-{:08x}", instance.GetVendorID(),
+                       instance.GetDeviceID(), instance.GetDriverVersion());
+}
+bool ValidDriverCache(const Instance& instance, const std::vector<u8>& data) {
+    VkPipelineCacheHeaderVersionOne header{};
+    if (data.size() < sizeof(header) || data.size() > MaxDriverCacheBytes) return false;
+    std::memcpy(&header, data.data(), sizeof(header));
+    const auto uuid = instance.GetPipelineCacheUUID();
+    return header.headerSize >= sizeof(header) && header.headerSize <= data.size() &&
+           header.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+           header.vendorID == instance.GetVendorID() && header.deviceID == instance.GetDeviceID() &&
+           std::memcmp(header.pipelineCacheUUID, uuid.data(), VK_UUID_SIZE) == 0;
+}
+} // namespace
 
 constexpr static std::array DescriptorHeapSizes = {
     vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 512},
@@ -314,7 +345,24 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .max_combined_clip_and_cull_distances = instance_.GetMaxCombinedClipAndCullDistances(),
     };
     // WarmUp constructs pipelines using *pipeline_cache. Create it first.
-    auto [cache_result, cache] = instance.GetDevice().createPipelineCacheUnique({});
+    std::vector<u8> driver_data;
+    if (UseDriverCache()) {
+        auto& storage = Storage::DataBase::Instance();
+        storage.Open();
+        storage.Load(Storage::BlobType::DriverPipeline, DriverCacheName(instance), driver_data);
+        if (!ValidDriverCache(instance, driver_data)) driver_data.clear();
+    }
+    const vk::PipelineCacheCreateInfo cache_info{
+        .initialDataSize = driver_data.size(),
+        .pInitialData = driver_data.empty() ? nullptr : driver_data.data(),
+    };
+    auto [cache_result, cache] = instance.GetDevice().createPipelineCacheUnique(cache_info);
+    if (cache_result != vk::Result::eSuccess && !driver_data.empty()) {
+        // An incompatible or corrupt driver cache must never prevent a game from booting.
+        auto fallback = instance.GetDevice().createPipelineCacheUnique({});
+        cache_result = fallback.result;
+        cache = std::move(fallback.value);
+    }
     ASSERT_MSG(cache_result == vk::Result::eSuccess, "Failed to create pipeline cache: {}",
                vk::to_string(cache_result));
     pipeline_cache = std::move(cache);
@@ -322,6 +370,23 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
 }
 
 PipelineCache::~PipelineCache() = default;
+
+void PipelineCache::SaveDriverPipelineCache() {
+    auto& storage = Storage::DataBase::Instance();
+    if (!UseDriverCache() || !storage.IsOpened() || !pipeline_cache) return;
+    const auto device = instance.GetDevice();
+    std::size_t size{};
+    if (device.getPipelineCacheData(*pipeline_cache, &size, nullptr) != vk::Result::eSuccess ||
+        size == 0 || size > MaxDriverCacheBytes) return;
+    std::vector<u8> bytes(size);
+    if (device.getPipelineCacheData(*pipeline_cache, &size, bytes.data()) != vk::Result::eSuccess ||
+        size > bytes.size()) return;
+    bytes.resize(size);
+    if (ValidDriverCache(instance, bytes)) {
+        // Disk write is queued by Storage rather than performed on the rendering thread.
+        storage.Save(Storage::BlobType::DriverPipeline, DriverCacheName(instance), std::move(bytes));
+    }
+}
 
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
     if (!RefreshGraphicsKey()) {
@@ -362,6 +427,8 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline() {
         LOG_INFO(Render_Vulkan, "BACHATA_LAB_PIPELINE kind=graphics key={:#x} compile_ms={}", pipeline_hash, compile_ms);
         RegisterPipelineData(graphics_key, pipeline_hash, sdata);
         ++num_new_pipelines;
+        // Sparse checkpoints survive force-stop while limiting driver serialization overhead.
+        if (num_new_pipelines == 16 || num_new_pipelines % 128 == 0) SaveDriverPipelineCache();
 
         if (EmulatorSettings.IsShaderCollect()) {
             for (auto stage = 0; stage < MaxShaderStages; ++stage) {
@@ -395,6 +462,8 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
         LOG_INFO(Render_Vulkan, "BACHATA_LAB_PIPELINE kind=compute key={:#x} compile_ms={}", pipeline_hash, compile_ms);
         RegisterPipelineData(compute_key, sdata);
         ++num_new_pipelines;
+        // Sparse checkpoints survive force-stop while limiting driver serialization overhead.
+        if (num_new_pipelines == 16 || num_new_pipelines % 128 == 0) SaveDriverPipelineCache();
 
         if (EmulatorSettings.IsShaderCollect()) {
             auto& m = modules[0];

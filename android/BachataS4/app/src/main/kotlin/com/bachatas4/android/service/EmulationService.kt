@@ -736,8 +736,7 @@ class EmulationService : Service() {
         "TMPDIR" to cacheDir.path,
         "XDG_CACHE_HOME" to File(cacheDir, "xdg").apply { mkdirs() }.path,
         "GLIBC_TUNABLES" to "glibc.pthread.rseq=0",
-        "BACHATA_VORTEK_TRACE_BIND_VERTEX_BUFFERS" to "1",
-        "BACHATA_FEX_TRACE_SIGSYS" to "1",
+        // Verbose draw and syscall tracing are opt-in, not a game-launch default.
     )
 
     /**
@@ -752,6 +751,10 @@ class EmulationService : Service() {
      */
     private fun stagingDiagEnvironment(maliGpuOptimizations: Boolean = false): Map<String, String> {
         val out = mutableMapOf<String, String>()
+        if (readSystemProperty("debug.bachata.verbose_hotpath") == "1") {
+            out["BACHATA_VORTEK_TRACE_BIND_VERTEX_BUFFERS"] = "1"
+            out["BACHATA_FEX_TRACE_SIGSYS"] = "1"
+        }
         val propMali = readSystemProperty("debug.bachata.mali_gpu_opt")
         val maliOn = when {
             propMali != null && propMali.isNotBlank() -> propMali != "0"

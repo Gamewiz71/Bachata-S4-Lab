@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <mutex>
+#include <iterator>
 
 namespace {
 constexpr uint32_t HleTraceLimit = 256;
@@ -137,13 +138,14 @@ bool HleGuestBridge::PublishHostRange(void* context, std::uintptr_t address, std
     auto* bridge = static_cast<HleGuestBridge*>(context);
     const HostRange range{address, address + size, writable};
     std::unique_lock lock{bridge->host_range_mutex};
-    const bool overlaps = std::ranges::any_of(bridge->host_ranges, [&](const HostRange& existing) {
-        return range.begin < existing.end && existing.begin < range.end;
-    });
-    if (overlaps) {
+    // Sorted disjoint ranges: only the immediate neighbors can overlap.
+    auto& ranges = bridge->host_ranges;
+    const auto pos = std::ranges::lower_bound(ranges, range.begin, {}, &HostRange::begin);
+    if ((pos != ranges.end() && range.end > pos->begin) ||
+        (pos != ranges.begin() && std::prev(pos)->end > range.begin)) {
         return false;
     }
-    bridge->host_ranges.push_back(range);
+    ranges.insert(pos, range);
     return true;
 }
 
@@ -153,8 +155,8 @@ bool HleGuestBridge::RevokeHostRange(void* context, std::uintptr_t address) {
     }
     auto* bridge = static_cast<HleGuestBridge*>(context);
     std::unique_lock lock{bridge->host_range_mutex};
-    const auto range = std::ranges::find(bridge->host_ranges, address, &HostRange::begin);
-    if (range == bridge->host_ranges.end()) {
+    const auto range = std::ranges::lower_bound(bridge->host_ranges, address, {}, &HostRange::begin);
+    if (range == bridge->host_ranges.end() || range->begin != address) {
         return false;
     }
     bridge->host_ranges.erase(range);
@@ -168,9 +170,10 @@ bool HleGuestBridge::ValidatePublishedHostRange(std::uintptr_t address, std::siz
     }
     const auto end = address + size;
     std::shared_lock lock{host_range_mutex};
-    return std::ranges::any_of(host_ranges, [&](const HostRange& range) {
-        return range.begin <= address && end <= range.end && (!writable || range.writable);
-    });
+    const auto upper = std::ranges::upper_bound(host_ranges, address, {}, &HostRange::begin);
+    if (upper == host_ranges.begin()) return false;
+    const auto& range = *std::prev(upper);
+    return end <= range.end && (!writable || range.writable);
 }
 
 void HleGuestBridge::Report(const HleCallFailure& failure) const {

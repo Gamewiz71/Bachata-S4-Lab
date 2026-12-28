@@ -2,6 +2,8 @@
 
 #include "hle_call_adapter.h"
 
+#include <algorithm>
+#include <iterator>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -14,17 +16,27 @@ namespace Core::GuestCpu {
 std::shared_ptr<HleCallAdapter> HleCallRegistry::Register(std::shared_ptr<HleCallAdapter> adapter,
                                                            std::string_view name) {
     std::unique_lock lock{registry_mutex};
-    if (adapter == nullptr || next_operation == 0) {
+    if (adapter == nullptr || adapter->Operation() != 0 || next_operation == 0) {
         return {};
     }
-    adapter->AssignOperation(next_operation++, name);
+    const auto operation = next_operation;
+    adapter->AssignOperation(operation, name);
     adapters.emplace_back(adapter);
+    ++next_operation;
+    if (operation <= fast_adapters.size()) {
+        fast_adapters[operation - 1] = adapter;
+        published_fast_count.store(operation, std::memory_order_release);
+    }
     return adapter;
 }
 
 std::shared_ptr<HleCallAdapter> HleCallRegistry::Find(u64 operation) const {
+    if (operation == 0) return {};
+    if (operation <= published_fast_count.load(std::memory_order_acquire)) {
+        return fast_adapters[operation - 1];
+    }
     std::shared_lock lock{registry_mutex};
-    if (operation == 0 || operation > adapters.size()) {
+    if (operation > adapters.size()) {
         return {};
     }
     return adapters.at(operation - 1);
@@ -79,7 +91,10 @@ HleVeneerResult HleVeneerAllocator::Allocate(const HleCallAdapter& adapter) {
     }
 
     allocations.emplace_back(page, size);
-    executable_ranges.push_back({reinterpret_cast<std::uintptr_t>(page), size, true, false});
+    const auto page_begin = reinterpret_cast<std::uintptr_t>(page);
+    const auto range_pos = std::lower_bound(executable_ranges.begin(), executable_ranges.end(), page_begin,
+        [](const GuestExecutionRange& range, std::uintptr_t value) { return range.Begin < value; });
+    executable_ranges.insert(range_pos, {page_begin, size, true, false});
     const auto address = reinterpret_cast<u64>(page);
     std::fprintf(stderr, "BACHATA_FEX_VENEER address=%#llx operation=%llu name=%.*s\n",
                  static_cast<unsigned long long>(address),
@@ -100,14 +115,11 @@ std::optional<GuestExecutionRange> HleVeneerAllocator::QueryExecutableRange(
         return std::nullopt;
     }
     std::scoped_lock lock{allocator_mutex};
-    for (const auto& range : executable_ranges) {
-        if (!range.Executable || range.Begin == 0 || range.Size == 0) {
-            continue;
-        }
-        if (address >= range.Begin && address < range.Begin + range.Size) {
-            return range;
-        }
-    }
+    const auto upper = std::upper_bound(executable_ranges.begin(), executable_ranges.end(), address,
+        [](std::uintptr_t value, const GuestExecutionRange& range) { return value < range.Begin; });
+    if (upper == executable_ranges.begin()) return std::nullopt;
+    const auto& range = *std::prev(upper);
+    if (range.Executable && range.Begin != 0 && address - range.Begin < range.Size) return range;
     return std::nullopt;
 }
 

@@ -362,6 +362,7 @@ void PipelineCache::WarmUp() {
 }
 
 void PipelineCache::Sync() {
+    if (IsPipelineCacheDirty()) SaveDriverPipelineCache();
     Storage::DataBase::Instance().Close();
 }
 

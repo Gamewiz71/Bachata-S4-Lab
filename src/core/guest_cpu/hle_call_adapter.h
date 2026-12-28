@@ -5,6 +5,7 @@
 #include "guest_cpu.h"
 
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -82,6 +83,11 @@ private:
     mutable std::shared_mutex registry_mutex;
     u64 next_operation{1};
     std::vector<std::shared_ptr<HleCallAdapter>> adapters;
+    // Registration is append-only. The release-published prefix is immutable.
+    // A bounded fast table avoids the shared mutex on frequently called HLEs.
+    static constexpr std::size_t FastAdapterCount = 4096;
+    std::array<std::shared_ptr<HleCallAdapter>, FastAdapterCount> fast_adapters{};
+    std::atomic<std::size_t> published_fast_count{};
 };
 
 struct HleVeneerFailure final {
