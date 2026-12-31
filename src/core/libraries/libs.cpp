@@ -25,6 +25,9 @@
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libc_internal/libc_internal.h"
 #include "core/libraries/libpng/pngdec.h"
+#include "common/elf_info.h"
+#include "core/libraries/json/json2.h"
+#include "core/libraries/json/offline_stubs.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/mouse/mouse.h"
 #include "core/libraries/move/move.h"
@@ -160,6 +163,11 @@ void InitHLELibs(Core::Loader::SymbolsResolver* sym) {
     Libraries::VrTracker::RegisterLib(sym);
     Libraries::ContentExport::RegisterLib(sym);
     Libraries::VideoRecording::RegisterLib(sym);
+    // These guest object layouts and offline fallbacks target this title only.
+    if (Common::ElfInfo::Instance().GameSerial() == "CUSA41300") {
+        Libraries::Json2::RegisterLib(sym);
+        Libraries::OfflineStubs::RegisterLib(sym);
+    }
 
     // Loading libSceSsl is locked behind a title workaround that currently applies to nothing.
     // Libraries::Ssl::RegisterLib(sym);
