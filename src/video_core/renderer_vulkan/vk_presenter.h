@@ -37,6 +37,7 @@ struct Frame {
     u8 id{};
 
     ImTextureID imgui_texture;
+    u32 lab_probe_id{};
 };
 
 enum SchedulerType {

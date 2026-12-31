@@ -558,11 +558,13 @@ jobs:
           apk=release-apk/Bachata-S4-Lab-0.1.8-4.apk
           test -s "$apk"
           sha=$(sha256sum "$apk" | cut -d' ' -f1)
-          tag=lab-0.1.8-4
+          mv "$apk" release-apk/Bachata-S4-Lab-0.1.8-4.2.apk
+          apk=release-apk/Bachata-S4-Lab-0.1.8-4.2.apk
+          tag=lab-0.1.8-4.2
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Release already exists; refusing to overwrite."
             exit 0
           fi
           gh release create "$tag" "$apk" --target "$GITHUB_SHA" \
-            --prerelease --latest=false --title 'Bachata S4 Lab 4 (background import fix)' \
-            --notes "Experimental side-by-side APK. Foreground game imports and clearer cancellation reporting. Device validation pending. SHA-256: $sha"
+            --prerelease --latest=false --title 'Bachata S4 Lab 4.2 (black screen diagnostics)' \
+            --notes "Experimental side-by-side APK. Vulkan frame synchronization and aggregate pixel diagnostics. Internal version remains Lab 4. Device validation pending. SHA-256: $sha"

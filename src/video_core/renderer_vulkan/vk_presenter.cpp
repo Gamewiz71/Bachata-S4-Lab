@@ -134,6 +134,7 @@ enum class ScreenshotKind : u8 {
 };
 
 struct ScreenshotReadback {
+    u32 probe_id{};
     ScreenshotKind kind{};
     std::vector<std::filesystem::path> paths{};
     VideoCore::Buffer buffer;
@@ -281,6 +282,12 @@ static void CopyImageToReadback(const vk::CommandBuffer& cmdbuf, const vk::Image
         .imageExtent = {readback.width, readback.height, 1},
     };
     cmdbuf.copyImageToBuffer(image, layout, readback.buffer.Handle(), copy_region);
+    const vk::MemoryBarrier host_read{
+        .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+        .dstAccessMask = vk::AccessFlagBits::eHostRead,
+    };
+    cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost,
+                           {}, host_read, {}, {});
 }
 
 static bool ConvertReadbackToRgba8(const ScreenshotReadback& readback, std::vector<u8>& out_rgba) {
@@ -440,7 +447,12 @@ static bool WritePng(const std::filesystem::path& path, const std::span<const u8
 
 static void SavePendingScreenshots(const std::vector<ScreenshotReadback>& readbacks) {
     for (const auto& readback : readbacks) {
-        if (readback.paths.empty()) {
+        if (readback.paths.empty() && !readback.probe_id) {
+            continue;
+        }
+        const auto& memory = readback.buffer.buffer;
+        if (vmaInvalidateAllocation(memory.allocator, memory.allocation, 0, VK_WHOLE_SIZE) != VK_SUCCESS) {
+            LOG_WARNING(Render_Vulkan, "Readback invalidation failed id={}", readback.probe_id);
             continue;
         }
 
@@ -449,6 +461,22 @@ static void SavePendingScreenshots(const std::vector<ScreenshotReadback>& readba
             continue;
         }
 
+        if (readback.probe_id) {
+            // Aggregate only. An empty path list never writes an image to disk.
+            u64 nonblack = 0;
+            u32 peak = 0;
+            for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
+                const u32 value = std::max({rgba[i], rgba[i + 1], rgba[i + 2]});
+                peak = std::max(peak, value);
+                nonblack += value > 4;
+            }
+            LOG_INFO(Render_Vulkan, "BACHATA_PIXELS id={} stage={} nonblack={} total={} peak={}",
+                     readback.probe_id, readback.kind == ScreenshotKind::GameOnly ? "guest" : "output",
+                     nonblack, rgba.size() / 4, peak);
+        }
+        if (readback.paths.empty()) {
+            continue;
+        }
         const auto& primary_path = readback.paths.front();
         if (!WritePng(primary_path, rgba, readback.width, readback.height)) {
             LOG_ERROR(Render_Vulkan, "Failed saving screenshot to {}", primary_path.string());
@@ -754,7 +782,21 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 
     const u32 capture_game_only_count = VideoCore::ConsumeGameOnlyScreenshotRequests();
     std::vector<ScreenshotReadback> pending_screenshots;
-    if (capture_game_only_count > 0) {
+    frame->lab_probe_id = 0;
+#ifdef ENABLE_BACHATA_RUNTIME
+    static const bool probe_enabled = [] {
+        const auto* value = std::getenv("BACHATA_LAB_DIAGNOSTICS");
+        return value && std::string_view{value} == "1";
+    }();
+    if (probe_enabled && image_size.width <= 1920 && image_size.height <= 1080) {
+        static std::atomic_uint32_t guest_frames{};
+        const u32 id = guest_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (id == 30 || id == 180 || id == 480 || id == 900 || id == 1500) {
+            frame->lab_probe_id = id;
+        }
+    }
+#endif
+    if (capture_game_only_count > 0 || frame->lab_probe_id) {
         pending_screenshots.reserve(1);
         const bool hdr_encoded =
             attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Bt2020Pq;
@@ -764,6 +806,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             image_size.width, image_size.height, view_info.format, hdr_encoded);
         auto& readback = pending_screenshots.back();
 
+        readback.probe_id = frame->lab_probe_id;
         // Capture the guest output before any host-side scaling (FSR/PP) is applied.
         image.Transit(vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead, {},
                       cmdbuf);
@@ -801,6 +844,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 Frame* Presenter::PrepareBlankFrame(bool present_thread) {
     // Request a free presentation frame.
     Frame* frame = GetRenderFrame();
+    frame->lab_probe_id = 0;
 
     auto& scheduler = present_thread ? present_scheduler : draw_scheduler;
     scheduler.EndRendering();
@@ -979,9 +1023,13 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
 
     auto& scheduler = present_scheduler;
     const auto cmdbuf = scheduler.CommandBuffer();
+    const u32 output_probe = !is_reusing_frame && swapchain.GetWidth() <= 3200 &&
+                                     swapchain.GetHeight() <= 3200 &&
+                                     u64(swapchain.GetWidth()) * swapchain.GetHeight() <= 4200000
+                                 ? frame->lab_probe_id : 0;
     const u32 capture_with_overlays_count = VideoCore::ConsumeWithOverlaysScreenshotRequests();
     std::vector<ScreenshotReadback> pending_screenshots;
-    if (capture_with_overlays_count > 0) {
+    if (capture_with_overlays_count > 0 || output_probe) {
         pending_screenshots.reserve(1);
     }
 
@@ -1016,7 +1064,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
             },
             vk::ImageMemoryBarrier{
                 .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-                .dstAccessMask = vk::AccessFlagBits::eColorAttachmentRead,
+                .dstAccessMask = vk::AccessFlagBits::eShaderRead,
                 .oldLayout = vk::ImageLayout::eGeneral,
                 .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -1035,8 +1083,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
         bool swapchain_copied_for_screenshot = false;
 
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
-                               vk::PipelineStageFlagBits::eColorAttachmentOutput,
-                               vk::DependencyFlagBits::eByRegion, {}, {}, pre_barriers);
+                               vk::PipelineStageFlagBits::eFragmentShader |
+                                   vk::PipelineStageFlagBits::eColorAttachmentOutput,
+                               {}, {}, {}, pre_barriers);
 
         { // Draw the game
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0.0f});
@@ -1092,7 +1141,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
         }
         ImGui::Core::Render(cmdbuf, swapchain_image_view, swapchain.GetExtent());
 
-        if (capture_with_overlays_count > 0) {
+        if (capture_with_overlays_count > 0 || output_probe) {
             pending_screenshots.emplace_back(
                 instance, scheduler, ScreenshotKind::WithOverlays,
                 BuildScreenshotPaths(ScreenshotKind::WithOverlays, capture_with_overlays_count),
@@ -1102,6 +1151,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame) {
                 swapchain.GetHDR());
             auto& readback = pending_screenshots.back();
 
+            readback.probe_id = output_probe;
             const vk::ImageMemoryBarrier to_transfer{
                 .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
                 .dstAccessMask = vk::AccessFlagBits::eTransferRead,
