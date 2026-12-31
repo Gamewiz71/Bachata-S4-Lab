@@ -28,6 +28,7 @@
 #include "core/libraries/network/sockets.h"
 #include "core/memory.h"
 #include "kernel.h"
+#include "core/libraries/kernel/time.h"
 
 #ifdef _WIN32
 #include <io.h>
@@ -35,6 +36,7 @@
 #else
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #endif
 
 namespace D = Core::Devices;
@@ -1555,7 +1557,46 @@ s32 PS4_SYSV_ABI sceKernelChmod(const char* path, u16 mode) {
     return posix_chmod(path, mode) < 0 ? ErrnoToSceKernelError(*__Error()) : ORBIS_OK;
 }
 
+s32 PS4_SYSV_ABI posix_utimes(const char* path, const OrbisKernelTimeval* times) {
+    const auto host = ResolveWritablePath(path);
+    if (host.empty()) return -1;
+    if (times && (times[0].tv_usec < 0 || times[0].tv_usec >= 1000000 ||
+                  times[1].tv_usec < 0 || times[1].tv_usec >= 1000000)) {
+        *__Error() = POSIX_EINVAL;
+        return -1;
+    }
+#ifdef _WIN32
+    // Windows timestamp translation is not implemented yet.
+    SetPosixErrno(ENOSYS);
+    return -1;
+#else
+    timeval native[2]{};
+    if (times) {
+        for (int i = 0; i < 2; ++i) {
+            native[i].tv_sec = static_cast<decltype(native[i].tv_sec)>(times[i].tv_sec);
+            native[i].tv_usec = static_cast<decltype(native[i].tv_usec)>(times[i].tv_usec);
+            if (native[i].tv_sec != times[i].tv_sec) {
+                *__Error() = POSIX_EINVAL;
+                return -1;
+            }
+        }
+    }
+    if (::utimes(host.c_str(), times ? native : nullptr) < 0) {
+        SetPosixErrno(errno);
+        return -1;
+    }
+    return 0;
+#endif
+}
+
+s32 PS4_SYSV_ABI sceKernelUtimes(const char* path, const OrbisKernelTimeval* times) {
+    return posix_utimes(path, times) < 0 ? ErrnoToSceKernelError(*__Error()) : ORBIS_OK;
+}
+
 void RegisterFileSystem(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("0Cq8ipKr9n0", "libkernel", 1, "libkernel", sceKernelUtimes);
+    LIB_FUNCTION("GDuV00CHrUg", "libkernel", 1, "libkernel", posix_utimes);
+    LIB_FUNCTION("GDuV00CHrUg", "libScePosix", 1, "libkernel", posix_utimes);
     LIB_FUNCTION("WlyEA-sLDf0", "libkernel", 1, "libkernel", sceKernelTruncate);
     LIB_FUNCTION("fgIsQ10xYVA", "libkernel", 1, "libkernel", sceKernelChmod);
     LIB_FUNCTION("ayrtszI7GBg", "libkernel", 1, "libkernel", posix_truncate);
