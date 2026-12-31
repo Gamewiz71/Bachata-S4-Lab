@@ -3,6 +3,8 @@
 
 #include <cstring>
 #include <cstdlib>
+#include <cerrno>
+#include "core/libraries/kernel/kernel.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/libraries/error_codes.h"
@@ -10,6 +12,71 @@
 #include "libc_internal_str.h"
 
 namespace Libraries::LibcInternal {
+
+s64 PS4_SYSV_ABI internal_strtol(const char* src, char** end, int base) {
+    if (base != 0 && (base < 2 || base > 36)) { Kernel::SetPosixErrno(EINVAL); return 0; }
+    const int saved_errno = errno;
+    errno = 0;
+    const auto value = std::strtoll(src, end, base);
+    const int conversion_error = errno;
+    errno = saved_errno;
+    if (conversion_error) Kernel::SetPosixErrno(conversion_error);
+    return value;
+}
+
+u64 PS4_SYSV_ABI internal_strtoul(const char* src, char** end, int base) {
+    if (base != 0 && (base < 2 || base > 36)) { Kernel::SetPosixErrno(EINVAL); return 0; }
+    const int saved_errno = errno;
+    errno = 0;
+    const auto value = std::strtoull(src, end, base);
+    const int conversion_error = errno;
+    errno = saved_errno;
+    if (conversion_error) Kernel::SetPosixErrno(conversion_error);
+    return value;
+}
+
+s64 PS4_SYSV_ABI internal_strtoll(const char* src, char** end, int base) {
+    if (base != 0 && (base < 2 || base > 36)) { Kernel::SetPosixErrno(EINVAL); return 0; }
+    const int saved_errno = errno;
+    errno = 0;
+    const auto value = std::strtoll(src, end, base);
+    const int conversion_error = errno;
+    errno = saved_errno;
+    if (conversion_error) Kernel::SetPosixErrno(conversion_error);
+    return value;
+}
+
+u64 PS4_SYSV_ABI internal_strtoull(const char* src, char** end, int base) {
+    if (base != 0 && (base < 2 || base > 36)) { Kernel::SetPosixErrno(EINVAL); return 0; }
+    const int saved_errno = errno;
+    errno = 0;
+    const auto value = std::strtoull(src, end, base);
+    const int conversion_error = errno;
+    errno = saved_errno;
+    if (conversion_error) Kernel::SetPosixErrno(conversion_error);
+    return value;
+}
+
+double PS4_SYSV_ABI internal_strtod(const char* src, char** end) {
+    const int saved_errno = errno;
+    errno = 0;
+    const auto value = std::strtod(src, end);
+    const int conversion_error = errno;
+    errno = saved_errno;
+    if (conversion_error) Kernel::SetPosixErrno(conversion_error);
+    return value;
+}
+
+float PS4_SYSV_ABI internal_strtof(const char* src, char** end) {
+    const int saved_errno = errno;
+    errno = 0;
+    const auto value = std::strtof(src, end);
+    const int conversion_error = errno;
+    errno = saved_errno;
+    if (conversion_error) Kernel::SetPosixErrno(conversion_error);
+    return value;
+}
+
 
 s32 PS4_SYSV_ABI internal_atoi(const char* s) { return static_cast<s32>(std::strtoll(s, nullptr, 10)); }
 s64 PS4_SYSV_ABI internal_atol(const char* s) { return std::strtoll(s, nullptr, 10); }
@@ -108,6 +175,12 @@ const char* PS4_SYSV_ABI internal_strchr(const char* str, int c) {
 }
 
 void RegisterlibSceLibcInternalStr(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("mXlxhmLNMPg", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strtol);
+    LIB_FUNCTION("QxmSHBCuKTk", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strtoul);
+    LIB_FUNCTION("VOBg+iNwB-4", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strtoll);
+    LIB_FUNCTION("5OqszGpy7Mg", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strtoull);
+    LIB_FUNCTION("2vDqwBlpF-o", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strtod);
+    LIB_FUNCTION("xENtRue8dpI", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strtof);
     LIB_FUNCTION("fPxypibz2MY", "libSceLibcInternal", 1, "libSceLibcInternal", internal_atoi);
     LIB_FUNCTION("+my9jdHCMIQ", "libSceLibcInternal", 1, "libSceLibcInternal", internal_atol);
     LIB_FUNCTION("fLcU5G6Qrjs", "libSceLibcInternal", 1, "libSceLibcInternal", internal_atoll);
@@ -147,6 +220,12 @@ void RegisterlibSceLibcInternalStr(Core::Loader::SymbolsResolver* sym) {
 
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 void RegisterFexLibcStrAliases(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("mXlxhmLNMPg", "libc", 1, "libc", internal_strtol);
+    LIB_FUNCTION("QxmSHBCuKTk", "libc", 1, "libc", internal_strtoul);
+    LIB_FUNCTION("VOBg+iNwB-4", "libc", 1, "libc", internal_strtoll);
+    LIB_FUNCTION("5OqszGpy7Mg", "libc", 1, "libc", internal_strtoull);
+    LIB_FUNCTION("2vDqwBlpF-o", "libc", 1, "libc", internal_strtod);
+    LIB_FUNCTION("xENtRue8dpI", "libc", 1, "libc", internal_strtof);
     LIB_FUNCTION("fPxypibz2MY", "libc", 1, "libc", internal_atoi);
     LIB_FUNCTION("+my9jdHCMIQ", "libc", 1, "libc", internal_atol);
     LIB_FUNCTION("fLcU5G6Qrjs", "libc", 1, "libc", internal_atoll);
