@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <mutex>
@@ -12,6 +13,21 @@
 namespace {
 constexpr uint32_t HleTraceLimit = 256;
 std::atomic_uint32_t HleTraceCount{};
+
+struct RecentHleCall {
+    uint64_t operation{};
+    std::uintptr_t rsp{};
+};
+constexpr std::size_t RecentHleLimit = 128;
+thread_local std::array<RecentHleCall, RecentHleLimit> RecentHleCalls{};
+thread_local std::size_t RecentHleNext{};
+thread_local std::size_t RecentHleSize{};
+
+void RecordRecentHle(uint64_t operation, std::uintptr_t rsp) {
+    RecentHleCalls[RecentHleNext] = {operation, rsp};
+    RecentHleNext = (RecentHleNext + 1) % RecentHleLimit;
+    RecentHleSize = std::min(RecentHleSize + 1, RecentHleLimit);
+}
 
 thread_local Core::GuestCpu::HleCallFrame* ActiveHleCallFrame{};
 
@@ -81,6 +97,7 @@ Fex::EngineResult<bool> HleGuestBridge::Invoke(HleCallFrame& frame) {
                      static_cast<int>(adapter->Name().size()), adapter->Name().data(),
                      static_cast<unsigned long long>(frame.rsp));
     }
+    RecordRecentHle(frame.operation, frame.rsp);
     frame.validate_range = ValidateRange;
     frame.validate_context = this;
     frame.publish_host_range = PublishHostRange;
@@ -103,6 +120,18 @@ Fex::EngineResult<bool> HleGuestBridge::Invoke(HleCallFrame& frame) {
                          static_cast<unsigned long long>(frame.operation),
                          static_cast<int>(adapter->Name().size()), adapter->Name().data(),
                          static_cast<unsigned long long>(frame.rsp), failure->error);
+        }
+        // Dump only on failure, preserving the failing thread's chronological history.
+        for (std::size_t i = 0; i < RecentHleSize; ++i) {
+            const auto& call = RecentHleCalls[
+                (RecentHleNext + RecentHleLimit - RecentHleSize + i) % RecentHleLimit];
+            const auto recent_adapter = registry.Find(call.operation);
+            const auto name = recent_adapter ? recent_adapter->Name() : std::string_view{"unknown"};
+            std::fprintf(stderr,
+                         "BACHATA_FEX_HLE_RECENT index=%zu operation=%llu name=%.*s rsp=%#llx\n",
+                         i, static_cast<unsigned long long>(call.operation),
+                         static_cast<int>(name.size()), name.data(),
+                         static_cast<unsigned long long>(call.rsp));
         }
         Report(*failure);
         return Fex::EngineFailure{Fex::EngineStage::Bridge, failure->error};
