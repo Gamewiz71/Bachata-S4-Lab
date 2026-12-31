@@ -49,8 +49,8 @@ android {
         applicationId = "com.bachatas4.android"
         // CI builds use temporary debug keys. Keep the original install and saves intact.
         val sideBySide = providers.gradleProperty("LAB_SIDE_BY_SIDE").orNull == "true"
-        if (sideBySide) applicationId = "com.bachatas4.android.lab2"
-        manifestPlaceholders["bachataAppLabel"] = if (sideBySide) "Bachata S4 Lab 2" else "@string/app_name"
+        if (sideBySide) applicationId = "com.bachatas4.android.lab3"
+        manifestPlaceholders["bachataAppLabel"] = if (sideBySide) "Bachata S4 Lab 3" else "@string/app_name"
         minSdk = 31
         targetSdk = 37
         // Priority: CLI -P only > version.properties > date-based dev defaults

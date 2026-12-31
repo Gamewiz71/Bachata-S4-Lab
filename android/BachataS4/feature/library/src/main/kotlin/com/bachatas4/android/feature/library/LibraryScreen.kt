@@ -449,6 +449,7 @@ fun LibraryContent(
     onSetNumColumns: (Int) -> Unit,
     onAddPkgs: (String, String) -> Unit,
 ) {
+    val exportGame = rememberGameExport()
     val selected = state.games.firstOrNull { it.id == state.selectedGameId }
     val context = LocalContext.current
     val isImporting = ImportManager.isBusy(importProgress)
@@ -798,6 +799,7 @@ fun LibraryContent(
                                 onShowDetails(null)
                                 onRequestDelete(detailsGame.id)
                             },
+                            onExport = { exportGame(detailsGame) },
                             onAddPkgs = { onAddPkgs(detailsGame.id, detailsGame.title) },
                             maxHeight = localMaxHeight,
                             isLandscape = isLandscape,
@@ -1306,6 +1308,7 @@ private fun GlassBottomSheet(
     onOpenGameSettings: () -> Unit,
     onRequestDelete: () -> Unit,
     onAddPkgs: () -> Unit,
+    onExport: () -> Unit,
     maxHeight: androidx.compose.ui.unit.Dp,
     isLandscape: Boolean,
     modifier: Modifier = Modifier,
@@ -1352,7 +1355,7 @@ private fun GlassBottomSheet(
                             .aspectRatio(0.75f),
                     )
                     Column(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         GameDetailsMeta(
@@ -1367,6 +1370,7 @@ private fun GlassBottomSheet(
                             onOpenGameSettings = onOpenGameSettings,
                             onRequestDelete = onRequestDelete,
                             onAddPkgs = onAddPkgs,
+                            onExport = onExport,
                             compact = true,
                         )
                     }
@@ -1399,6 +1403,7 @@ private fun GlassBottomSheet(
                     onOpenGameSettings = onOpenGameSettings,
                     onRequestDelete = onRequestDelete,
                     onAddPkgs = onAddPkgs,
+                    onExport = onExport,
                     compact = false,
                 )
             }
@@ -1465,6 +1470,7 @@ private fun GameDetailsActions(
     onOpenGameSettings: () -> Unit,
     onRequestDelete: () -> Unit,
     onAddPkgs: () -> Unit,
+    onExport: () -> Unit,
     compact: Boolean,
 ) {
     val launchHeight = if (compact) 48.dp else 56.dp
@@ -1491,6 +1497,19 @@ private fun GameDetailsActions(
                 ControllerKeyIcon(key = "A", backgroundColor = Color(0xFF2E7D32))
                 Text("Launch", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.Black)
             }
+        }
+
+        Button(
+            onClick = onExport,
+            enabled = !ImportManager.isBusy(),
+            modifier = Modifier.fillMaxWidth().height(secondaryHeight),
+            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                containerColor = BachataPalette.Accent.copy(alpha = 0.14f),
+                contentColor = BachataPalette.Accent,
+            ),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Text("Export Game Files", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
         }
 
         Button(

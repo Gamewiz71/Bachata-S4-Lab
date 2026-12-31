@@ -258,33 +258,34 @@ jobs:
         run: |
           cd android/BachataS4
           bash gradlew --version 2>&1 | tee ../../lab-results/gradle-version.log
-          bash gradlew --build-cache :app:checkFdroidDebugAarMetadata -PVERSION_NAME=0.1.8-lab.2 -PVERSION_CODE=26081401 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle-preflight.log
+          bash gradlew --build-cache :app:checkFdroidDebugAarMetadata -PVERSION_NAME=0.1.8-lab.3 -PVERSION_CODE=26081402 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle-preflight.log
       - name: Build F-Droid debug APK
         run: |
           cd android/BachataS4
-          bash gradlew --build-cache :app:assembleFdroidDebug -PVERSION_NAME=0.1.8-lab.2 -PVERSION_CODE=26081401 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle.log
+          bash gradlew --build-cache :feature:library:testDebugUnitTest --tests "*GameFileArchiveTest" :app:assembleFdroidDebug -PVERSION_NAME=0.1.8-lab.3 -PVERSION_CODE=26081402 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle.log
       - name: Verify the exact APK contains its real runtime
         run: |
           apk=android/BachataS4/app/build/outputs/apk/fdroid/debug/app-fdroid-debug.apk
           node runtime/tests/verify-apk-runtime.mjs "$apk" 2>&1 | tee lab-results/apk-verification.log
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | tee lab-results/signature.txt
           mkdir -p lab-apk
-          cp "$apk" lab-apk/Bachata-S4-Lab-0.1.8-2.apk
-          sha256sum lab-apk/*.apk > lab-results/apk-sha256.txt
+          cp "$apk" lab-apk/Bachata-S4-Lab-0.1.8-3.apk
+          sha256sum lab-apk/*.apk | tee lab-results/apk-sha256.txt
       - name: Upload verified APK
         uses: actions/upload-artifact@v4
         with:
-          name: Bachata-S4-Lab-0.1.8-2
-          path: lab-apk/Bachata-S4-Lab-0.1.8-2.apk
+          name: Bachata-S4-Lab-0.1.8-3
+          path: lab-apk/Bachata-S4-Lab-0.1.8-3.apk
           if-no-files-found: error
           retention-days: 14
       - name: Build device instrumentation APK
         run: |
           cd android/BachataS4
-          bash gradlew --build-cache :app:assembleFdroidDebugAndroidTest -PVERSION_NAME=0.1.8-lab.2 -PVERSION_CODE=26081401 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle-device-tests.log
+          bash gradlew --build-cache :app:assembleFdroidDebugAndroidTest -PVERSION_NAME=0.1.8-lab.3 -PVERSION_CODE=26081402 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle-device-tests.log
       - name: Upload device instrumentation APK separately
         uses: actions/upload-artifact@v4
         with:
-          name: Bachata-S4-Lab-0.1.8-2-androidTest
+          name: Bachata-S4-Lab-0.1.8-3-androidTest
           path: android/BachataS4/app/build/outputs/apk/androidTest/fdroid/debug/*.apk
           if-no-files-found: error
           retention-days: 14
