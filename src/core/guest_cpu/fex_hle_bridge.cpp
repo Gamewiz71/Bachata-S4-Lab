@@ -96,6 +96,14 @@ Fex::EngineResult<bool> HleGuestBridge::Invoke(HleCallFrame& frame) {
                          static_cast<int>(adapter->Name().size()), adapter->Name().data(),
                          failure->error);
         }
+        // Always report failing calls, even after the bounded startup trace expires.
+        if (!trace) {
+            std::fprintf(stderr,
+                         "BACHATA_FEX_HLE_FAILURE operation=%llu name=%.*s rsp=%#llx error=%d\n",
+                         static_cast<unsigned long long>(frame.operation),
+                         static_cast<int>(adapter->Name().size()), adapter->Name().data(),
+                         static_cast<unsigned long long>(frame.rsp), failure->error);
+        }
         Report(*failure);
         return Fex::EngineFailure{Fex::EngineStage::Bridge, failure->error};
     }
