@@ -34,6 +34,9 @@
 #include "core/file_sys/fs.h"
 #include "core/libraries/kernel/kernel.h"
 #include "core/libraries/libs.h"
+#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+#include "core/libraries/rtc/rtc.h"
+#endif
 #include "core/libraries/np/np_trophy.h"
 #include "core/libraries/save_data/save_backup.h"
 #include "core/linker.h"
@@ -497,6 +500,21 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
 
     // Initialize kernel and library facilities.
     Libraries::InitHLELibs(&linker->GetHLESymbols());
+#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+    // Clock imports may be used during guest initialization, before sceSysmoduleLoadModule.
+    // Respect real system and per-title modules: only pre-register when neither exists.
+    const auto& sys_modules = EmulatorSettings.GetSysModulesDir();
+    std::error_code rtc_ec;
+    const bool shared_rtc = std::filesystem::exists(sys_modules / "libSceRtc.sprx", rtc_ec);
+    if (!shared_rtc && !rtc_ec) {
+        const bool title_rtc =
+            std::filesystem::exists(sys_modules / id / "libSceRtc.sprx", rtc_ec);
+        if (!title_rtc && !rtc_ec) {
+            Libraries::Rtc::RegisterFexEarlyClockImports(&linker->GetHLESymbols());
+            LOG_INFO(Loader, "FEX: registered early RTC clock imports (no system RTC module)");
+        }
+    }
+#endif
 
     // Load the module with the linker
     if (linker->LoadModule(eboot_path) == -1) {

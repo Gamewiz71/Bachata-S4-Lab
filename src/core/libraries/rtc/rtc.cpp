@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <limits>
 
 #include "common/logging/log.h"
 #include "core/libraries/kernel/kernel.h"
@@ -88,17 +91,16 @@ int PS4_SYSV_ABI sceRtcConvertLocalTimeToUtc(OrbisRtcTick* pTickLocal, OrbisRtcT
 
 int PS4_SYSV_ABI sceRtcConvertUtcToLocalTime(OrbisRtcTick* pTickUtc, OrbisRtcTick* pTickLocal) {
     LOG_TRACE(Lib_Rtc, "called");
-
-    if (pTickUtc == nullptr)
+    if (!pTickUtc || !pTickLocal) {
         return ORBIS_RTC_ERROR_INVALID_POINTER;
-
-    Kernel::OrbisKernelTimezone timeZone;
-    int returnValue = Kernel::sceKernelGettimezone(&timeZone);
-
-    sceRtcTickAddMinutes(pTickLocal, pTickUtc,
-                         -(timeZone.tz_minuteswest - (timeZone.tz_dsttime * 60)));
-
-    return 0;
+    }
+    Kernel::OrbisKernelTimezone zone{};
+    const int result = Kernel::sceKernelGettimezone(&zone);
+    if (result != ORBIS_OK) {
+        return result;
+    }
+    const s64 seconds = (static_cast<s64>(zone.tz_dsttime) * 60 - zone.tz_minuteswest) * 60;
+    return sceRtcTickAddSeconds(pTickLocal, pTickUtc, seconds);
 }
 
 int PS4_SYSV_ABI sceRtcEnd() {
@@ -115,15 +117,23 @@ int PS4_SYSV_ABI sceRtcFormatRFC2822(char* pszDateTime, const OrbisRtcTick* pTic
     OrbisRtcTick formatTick;
 
     if (pTickUtc == nullptr) {
-        sceRtcGetCurrentTick(&formatTick);
+        if (const int result = sceRtcGetCurrentTick(&formatTick); result != ORBIS_OK) {
+            return result;
+        }
     } else {
         formatTick.tick = pTickUtc->tick;
     }
 
-    sceRtcTickAddMinutes(&formatTick, &formatTick, iTimeZoneMinutes);
+    if (const int result = sceRtcTickAddSeconds(&formatTick, &formatTick,
+                                               static_cast<s64>(iTimeZoneMinutes) * 60);
+        result != ORBIS_OK) {
+        return result;
+    }
 
     OrbisRtcDateTime formatTime;
-    sceRtcSetTick(&formatTime, &formatTick);
+    if (const int result = sceRtcSetTick(&formatTime, &formatTick); result != ORBIS_OK) {
+        return result;
+    }
 
     int validTime = sceRtcCheckValid(&formatTime);
 
@@ -274,12 +284,13 @@ int PS4_SYSV_ABI sceRtcFormatRFC3339(char* pszDateTime, const OrbisRtcTick* pTic
 
 int PS4_SYSV_ABI sceRtcFormatRFC3339LocalTime(char* pszDateTime, const OrbisRtcTick* pTickUtc) {
     LOG_TRACE(Lib_Rtc, "called");
-
-    Kernel::OrbisKernelTimezone timeZone;
-    Kernel::sceKernelGettimezone(&timeZone);
-
+    Kernel::OrbisKernelTimezone zone{};
+    const int result = Kernel::sceKernelGettimezone(&zone);
+    if (result != ORBIS_OK) {
+        return result;
+    }
     return sceRtcFormatRFC3339(pszDateTime, pTickUtc,
-                               -(timeZone.tz_minuteswest - (timeZone.tz_dsttime * 60)));
+                               -(zone.tz_minuteswest - zone.tz_dsttime * 60));
 }
 
 int PS4_SYSV_ABI sceRtcFormatRFC3339Precise(char* pszDateTime, const OrbisRtcTick* pTickUtc,
@@ -292,87 +303,45 @@ int PS4_SYSV_ABI sceRtcFormatRFC3339Precise(char* pszDateTime, const OrbisRtcTic
     OrbisRtcTick formatTick;
 
     if (pTickUtc == nullptr) {
-        sceRtcGetCurrentTick(&formatTick);
+        if (const int result = sceRtcGetCurrentTick(&formatTick); result != ORBIS_OK) {
+            return result;
+        }
     } else {
         formatTick.tick = pTickUtc->tick;
     }
 
-    sceRtcTickAddMinutes(&formatTick, &formatTick, iTimeZoneMinutes);
+    if (const int result = sceRtcTickAddSeconds(&formatTick, &formatTick,
+                                               static_cast<s64>(iTimeZoneMinutes) * 60);
+        result != ORBIS_OK) {
+        return result;
+    }
 
     OrbisRtcDateTime formatTime;
 
-    sceRtcSetTick(&formatTime, &formatTick);
-
-    std::string formattedString;
-    formattedString = std::to_string(formatTime.year) + "-";
-
-    if (formatTime.month < 10) {
-        formattedString += "0" + std::to_string(formatTime.month) + "-";
-    } else {
-        formattedString += std::to_string(formatTime.month) + "-";
+    if (const int result = sceRtcSetTick(&formatTime, &formatTick); result != ORBIS_OK) {
+        return result;
     }
 
-    if (formatTime.day < 10) {
-        formattedString += "0" + std::to_string(formatTime.day) + "T";
-    } else {
-        formattedString += std::to_string(formatTime.day) + "T";
+    if (iTimeZoneMinutes < -1439 || iTimeZoneMinutes > 1439) {
+        return ORBIS_RTC_ERROR_INVALID_TIMEZONE_FORMAT;
     }
-
-    if (formatTime.hour < 10) {
-        formattedString += "0" + std::to_string(formatTime.hour) + ":";
-    } else {
-        formattedString += std::to_string(formatTime.hour) + ":";
+    const unsigned offset = iTimeZoneMinutes < 0 ? -iTimeZoneMinutes : iTimeZoneMinutes;
+    char text[32]{};
+    const int length = std::snprintf(
+        text, sizeof(text), "%04u-%02u-%02uT%02u:%02u:%02u.%02u",
+        unsigned(formatTime.year), unsigned(formatTime.month), unsigned(formatTime.day),
+        unsigned(formatTime.hour), unsigned(formatTime.minute), unsigned(formatTime.second),
+        unsigned(formatTime.microsecond / 10000));
+    if (length != 22) {
+        return ORBIS_RTC_ERROR_INVALID_VALUE;
     }
-
-    if (formatTime.minute < 10) {
-        formattedString += "0" + std::to_string(formatTime.minute) + ":";
-    } else {
-        formattedString += std::to_string(formatTime.minute) + ":";
-    }
-
-    if (formatTime.second < 10) {
-        formattedString += "0" + std::to_string(formatTime.second);
-    } else {
-        formattedString += std::to_string(formatTime.second);
-    }
-
-    if (formatTime.microsecond != 0) {
-        formattedString += "." + std::to_string(formatTime.microsecond / 1000).substr(0, 2);
-    } else {
-        formattedString += ".00";
-    }
-
     if (iTimeZoneMinutes == 0) {
-        formattedString += "Z";
+        text[length] = 'Z';
     } else {
-        int timeZoneHours = iTimeZoneMinutes / 60;
-        int timeZoneRemainder = iTimeZoneMinutes % 60;
-
-        if (timeZoneHours < 0) {
-            formattedString += "-";
-            timeZoneHours *= -1;
-        } else {
-            formattedString += "+";
-        }
-
-        if (timeZoneHours < 10) {
-            formattedString += "0" + std::to_string(timeZoneHours);
-        } else {
-            formattedString += std::to_string(timeZoneHours);
-        }
-
-        if (timeZoneRemainder == 0) {
-            formattedString += ":00";
-        } else {
-            if (timeZoneRemainder < 0)
-                timeZoneRemainder *= -1;
-            formattedString += ":" + std::to_string(timeZoneRemainder);
-        }
+        std::snprintf(text + length, sizeof(text) - length, "%c%02u:%02u",
+                      iTimeZoneMinutes < 0 ? '-' : '+', offset / 60, offset % 60);
     }
-
-    for (int i = 0; i < formattedString.size() + 1; ++i) {
-        pszDateTime[i] = formattedString.c_str()[i];
-    }
+    std::memcpy(pszDateTime, text, std::strlen(text) + 1);
 
     return ORBIS_OK;
 }
@@ -420,7 +389,7 @@ int PS4_SYSV_ABI sceRtcGetCurrentClock(OrbisRtcDateTime* pTime, int timeZone) {
         clockTick.tick = clocktime.tv_nsec / 1000 + clocktime.tv_sec * 1000000 + UNIX_EPOCH_TICKS;
 
         sceRtcTickAddMinutes(&clockTick, &clockTick, timeZone);
-        sceRtcSetTick(pTime, &clockTick);
+        return sceRtcSetTick(pTime, &clockTick);
     }
 
     return returnValue;
@@ -443,9 +412,11 @@ int PS4_SYSV_ABI sceRtcGetCurrentClockLocalTime(OrbisRtcDateTime* pTime) {
 
         if (returnValue >= 0) {
             OrbisRtcTick newTick;
-            sceRtcGetCurrentTick(&newTick);
+            if (const int result = sceRtcGetCurrentTick(&newTick); result != ORBIS_OK) {
+                return result;
+            }
             sceRtcTickAddMinutes(&newTick, &newTick, tzOffset);
-            sceRtcSetTick(pTime, &newTick);
+            return sceRtcSetTick(pTime, &newTick);
         }
     }
 
@@ -508,17 +479,15 @@ int PS4_SYSV_ABI sceRtcGetCurrentRawNetworkTick(OrbisRtcTick* pTick) {
 
 int PS4_SYSV_ABI sceRtcGetCurrentTick(OrbisRtcTick* pTick) {
     LOG_TRACE(Lib_Rtc, "called");
-
-    if (pTick == nullptr)
+    if (!pTick) {
         return ORBIS_RTC_ERROR_DATETIME_UNINITIALIZED;
-
-    Kernel::OrbisKernelTimespec clocktime;
-    int returnValue = Kernel::sceKernelClockGettime(Kernel::ORBIS_CLOCK_REALTIME, &clocktime);
-
-    if (returnValue >= 0) {
-        pTick->tick = clocktime.tv_nsec / 1000 + clocktime.tv_sec * 1000000 + UNIX_EPOCH_TICKS;
     }
-
+    Kernel::OrbisKernelTimespec clocktime{};
+    const int result = Kernel::sceKernelClockGettime(Kernel::ORBIS_CLOCK_REALTIME, &clocktime);
+    if (result != ORBIS_OK) {
+        return ORBIS_RTC_ERROR_NOT_INITIALIZED;
+    }
+    pTick->tick = clocktime.tv_nsec / 1000 + clocktime.tv_sec * 1000000 + UNIX_EPOCH_TICKS;
     return ORBIS_OK;
 }
 
@@ -599,36 +568,20 @@ int PS4_SYSV_ABI sceRtcGetDosTime(OrbisRtcDateTime* pTime, u32* dosTime) {
 
 int PS4_SYSV_ABI sceRtcGetTick(OrbisRtcDateTime* pTime, OrbisRtcTick* pTick) {
     LOG_TRACE(Lib_Rtc, "called");
-
-    if (pTime == nullptr || pTick == nullptr)
+    if (!pTime || !pTick) {
         return ORBIS_RTC_ERROR_INVALID_POINTER;
-
-    int isTimeValid = sceRtcCheckValid(pTime);
-    if (isTimeValid != 0)
-        return isTimeValid;
-
-    if (pTime->month > 2) {
-        pTime->month -= 3;
-    } else {
-        pTime->month += 9;
-        pTime->year -= 1;
     }
-
-    int c = pTime->year / 100;
-    int ya = pTime->year - 100 * c;
-
-    u64 days;
-    u64 msec;
-
-    days = ((146097 * c) >> 2) + ((1461 * ya) >> 2) + (153 * pTime->month + 2) / 5 + pTime->day;
-    days -= 307;
-    days *= 86400000000;
-
-    msec = pTime->hour * 3600000000 + pTime->minute * 60000000 + pTime->second * 1000000 +
-           pTime->microsecond;
-
-    pTick->tick = days + msec;
-
+    const int valid = sceRtcCheckValid(pTime);
+    if (valid != ORBIS_OK) {
+        return valid;
+    }
+    using namespace std::chrono;
+    const sys_days epoch = year{1} / January / 1;
+    const sys_days date = year{pTime->year} / month{pTime->month} / day{pTime->day};
+    const auto elapsed = duration_cast<microseconds>(date - epoch) +
+                         hours{pTime->hour} + minutes{pTime->minute} +
+                         seconds{pTime->second} + microseconds{pTime->microsecond};
+    pTick->tick = static_cast<u64>(elapsed.count());
     return ORBIS_OK;
 }
 
@@ -932,50 +885,28 @@ int PS4_SYSV_ABI sceRtcSetDosTime(OrbisRtcDateTime* pTime, u32 dosTime) {
 
 int PS4_SYSV_ABI sceRtcSetTick(OrbisRtcDateTime* pTime, OrbisRtcTick* pTick) {
     LOG_TRACE(Lib_Rtc, "called");
-
-    if (pTime == nullptr || pTick == nullptr)
+    if (!pTime || !pTick) {
         return ORBIS_RTC_ERROR_INVALID_POINTER;
-
-    u32 ly, ld, lm, j;
-    u64 days, msec;
-
-    days = pTick->tick / 86400000000;
-    msec = pTick->tick % 86400000000;
-
-    days += 307;
-
-    j = (days << 2) - 1;
-    ly = j / 146097;
-
-    j -= (146097 * ly);
-    ld = j >> 2;
-
-    j = ((ld << 2) + 3) / 1461;
-    ld = (((ld << 2) + 7) - 1461 * j) >> 2;
-
-    lm = (5 * ld - 3) / 153;
-    ld = (5 * ld + 2 - 153 * lm) / 5;
-    ly = 100 * ly + j;
-
-    if (lm < 10) {
-        lm += 3;
-    } else {
-        lm -= 9;
-        ly++;
     }
-
-    pTime->year = ly;
-    pTime->month = lm;
-    pTime->day = ld;
-
-    pTime->hour = msec / 3600000000;
-    msec %= 3600000000;
-    pTime->minute = msec / 60000000;
-    msec %= 60000000;
-    pTime->second = msec / 1000000;
-    msec %= 1000000;
-    pTime->microsecond = msec;
-
+    using namespace std::chrono;
+    const sys_days epoch = year{1} / January / 1;
+    const sys_days upper = year{10000} / January / 1;
+    if (pTick->tick >= static_cast<u64>(duration_cast<microseconds>(upper - epoch).count())) {
+        return ORBIS_RTC_ERROR_INVALID_TICK_PARAMETER;
+    }
+    const auto elapsed = microseconds{static_cast<s64>(pTick->tick)};
+    const auto elapsed_days = duration_cast<days>(elapsed);
+    const year_month_day date{epoch + elapsed_days};
+    const hh_mm_ss time{elapsed - elapsed_days};
+    *pTime = {
+        static_cast<u16>(static_cast<int>(date.year())),
+        static_cast<u16>(static_cast<unsigned>(date.month())),
+        static_cast<u16>(static_cast<unsigned>(date.day())),
+        static_cast<u16>(time.hours().count()),
+        static_cast<u16>(time.minutes().count()),
+        static_cast<u16>(time.seconds().count()),
+        static_cast<u32>(time.subseconds().count()),
+    };
     return ORBIS_OK;
 }
 
@@ -1002,25 +933,19 @@ int PS4_SYSV_ABI sceRtcSetTime_t(OrbisRtcDateTime* pTime, time_t llTime) {
     }
 
     newTick.tick += UNIX_EPOCH_TICKS;
-    sceRtcSetTick(pTime, &newTick);
-
-    return ORBIS_OK;
+    return sceRtcSetTick(pTime, &newTick);
 }
 
 int PS4_SYSV_ABI sceRtcSetWin32FileTime(OrbisRtcDateTime* pTime, int64_t ulWin32Time) {
     LOG_TRACE(Lib_Rtc, "called");
-
-    if (pTime == nullptr)
+    if (!pTime) {
         return ORBIS_RTC_ERROR_INVALID_POINTER;
-
-    u64 convertedTime = (ulWin32Time / 10) + WIN32_FILETIME_EPOCH_TICKS;
-
-    OrbisRtcTick convertedTick;
-    convertedTick.tick = convertedTime;
-
-    sceRtcSetTick(pTime, &convertedTick);
-
-    return ORBIS_OK;
+    }
+    if (ulWin32Time < 0) {
+        return ORBIS_RTC_ERROR_INVALID_VALUE;
+    }
+    OrbisRtcTick tick{static_cast<u64>(ulWin32Time / 10) + WIN32_FILETIME_EPOCH_TICKS};
+    return sceRtcSetTick(pTime, &tick);
 }
 
 int PS4_SYSV_ABI sceRtcTickAddDays(OrbisRtcTick* pTick1, OrbisRtcTick* pTick2, int32_t lAdd) {
@@ -1083,7 +1008,9 @@ int PS4_SYSV_ABI sceRtcTickAddMonths(OrbisRtcTick* pTick1, OrbisRtcTick* pTick2,
     s64 s;
     s64 tempMonth;
 
-    sceRtcSetTick(&time, pTick1);
+    if (const int result = sceRtcSetTick(&time, pTick2); result != ORBIS_OK) {
+        return result;
+    }
 
     if (lAdd >= 0) {
         s = 1;
@@ -1123,12 +1050,18 @@ int PS4_SYSV_ABI sceRtcTickAddMonths(OrbisRtcTick* pTick1, OrbisRtcTick* pTick2,
 
 int PS4_SYSV_ABI sceRtcTickAddSeconds(OrbisRtcTick* pTick1, OrbisRtcTick* pTick2, int64_t lAdd) {
     LOG_TRACE(Lib_Rtc, "called");
-
-    if (pTick1 == nullptr || pTick2 == nullptr)
+    if (!pTick1 || !pTick2) {
         return ORBIS_RTC_ERROR_INVALID_POINTER;
-
-    pTick1->tick = (lAdd * 1000000) + pTick2->tick;
-
+    }
+    constexpr u64 scale = 1000000;
+    const u64 base = pTick2->tick;
+    // Convert magnitude without negating INT64_MIN or overflowing on multiplication.
+    const u64 magnitude = lAdd < 0 ? u64{0} - static_cast<u64>(lAdd) : static_cast<u64>(lAdd);
+    const u64 limit = lAdd < 0 ? base : std::numeric_limits<u64>::max() - base;
+    if (magnitude > limit / scale) {
+        return ORBIS_RTC_ERROR_INVALID_TICK_PARAMETER;
+    }
+    pTick1->tick = lAdd < 0 ? base - magnitude * scale : base + magnitude * scale;
     return ORBIS_OK;
 }
 
@@ -1167,7 +1100,9 @@ int PS4_SYSV_ABI sceRtcTickAddYears(OrbisRtcTick* pTick1, OrbisRtcTick* pTick2, 
         return ORBIS_OK;
     }
 
-    sceRtcSetTick(&time, pTick1);
+    if (const int result = sceRtcSetTick(&time, pTick2); result != ORBIS_OK) {
+        return result;
+    }
 
     time.year += lAdd;
 
@@ -1181,32 +1116,56 @@ int PS4_SYSV_ABI sceRtcTickAddYears(OrbisRtcTick* pTick1, OrbisRtcTick* pTick2, 
     return ORBIS_OK;
 }
 
+static void RegisterClockImports(Core::Loader::SymbolsResolver* sym) {
+#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+    Core::Loader::SymbolResolver anchor{};
+    anchor.name = "M1TvFst-jrM";
+    anchor.library = "libSceRtc";
+    anchor.library_version = 1;
+    anchor.module = "libSceRtc";
+    anchor.type = Core::Loader::SymbolType::Function;
+    if (const auto* record = sym->FindSymbol(anchor); record && !record->hle_fallback) {
+        return;
+    }
+#endif
+    LIB_FUNCTION("M1TvFst-jrM", "libSceRtc", 1, "libSceRtc", sceRtcConvertUtcToLocalTime);
+    LIB_FUNCTION("DwuHIlLGW8I", "libSceRtc", 1, "libSceRtc", sceRtcFormatRFC3339LocalTime);
+    LIB_FUNCTION("zO9UL3qIINQ", "libSceRtc", 1, "libSceRtc", sceRtcGetCurrentNetworkTick);
+    LIB_FUNCTION("18B2NS1y9UU", "libSceRtc", 1, "libSceRtc", sceRtcGetCurrentTick);
+    LIB_FUNCTION("8w-H19ip48I", "libSceRtc", 1, "libSceRtc", sceRtcGetTick);
+    LIB_FUNCTION("jfRO0uTjtzA", "libSceRtc", 1, "libSceRtc", sceRtcGetWin32FileTime);
+    LIB_FUNCTION("ueega6v3GUw", "libSceRtc", 1, "libSceRtc", sceRtcSetTick);
+    LIB_FUNCTION("n5JiAJXsbcs", "libSceRtc", 1, "libSceRtc", sceRtcSetWin32FileTime);
+    LIB_FUNCTION("07O525HgICs", "libSceRtc", 1, "libSceRtc", sceRtcTickAddSeconds);
+}
+
+#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+void RegisterFexEarlyClockImports(Core::Loader::SymbolsResolver* sym) {
+    RegisterClockImports(sym);
+}
+#endif
+
 void RegisterLib(Core::Loader::SymbolsResolver* sym) {
+    RegisterClockImports(sym);
     LIB_FUNCTION("lPEBYdVX0XQ", "libSceRtc", 1, "libSceRtc", sceRtcCheckValid);
     LIB_FUNCTION("fNaZ4DbzHAE", "libSceRtc", 1, "libSceRtc", sceRtcCompareTick);
     LIB_FUNCTION("8Yr143yEnRo", "libSceRtc", 1, "libSceRtc", sceRtcConvertLocalTimeToUtc);
-    LIB_FUNCTION("M1TvFst-jrM", "libSceRtc", 1, "libSceRtc", sceRtcConvertUtcToLocalTime);
     LIB_FUNCTION("8SljQx6pDP8", "libSceRtc", 1, "libSceRtc", sceRtcEnd);
     LIB_FUNCTION("eiuobaF-hK4", "libSceRtc", 1, "libSceRtc", sceRtcFormatRFC2822);
     LIB_FUNCTION("AxHBk3eat04", "libSceRtc", 1, "libSceRtc", sceRtcFormatRFC2822LocalTime);
     LIB_FUNCTION("WJ3rqFwymew", "libSceRtc", 1, "libSceRtc", sceRtcFormatRFC3339);
-    LIB_FUNCTION("DwuHIlLGW8I", "libSceRtc", 1, "libSceRtc", sceRtcFormatRFC3339LocalTime);
     LIB_FUNCTION("lja0nNPWojg", "libSceRtc", 1, "libSceRtc", sceRtcFormatRFC3339Precise);
     LIB_FUNCTION("tOZ6fwwHZOA", "libSceRtc", 1, "libSceRtc", sceRtcFormatRFC3339PreciseLocalTime);
     LIB_FUNCTION("LN3Zcb72Q0c", "libSceRtc", 1, "libSceRtc", sceRtcGetCurrentAdNetworkTick);
     LIB_FUNCTION("8lfvnRMqwEM", "libSceRtc", 1, "libSceRtc", sceRtcGetCurrentClock);
     LIB_FUNCTION("ZPD1YOKI+Kw", "libSceRtc", 1, "libSceRtc", sceRtcGetCurrentClockLocalTime);
     LIB_FUNCTION("Ot1DE3gif84", "libSceRtc", 1, "libSceRtc", sceRtcGetCurrentDebugNetworkTick);
-    LIB_FUNCTION("zO9UL3qIINQ", "libSceRtc", 1, "libSceRtc", sceRtcGetCurrentNetworkTick);
     LIB_FUNCTION("HWxHOdbM-Pg", "libSceRtc", 1, "libSceRtc", sceRtcGetCurrentRawNetworkTick);
-    LIB_FUNCTION("18B2NS1y9UU", "libSceRtc", 1, "libSceRtc", sceRtcGetCurrentTick);
     LIB_FUNCTION("CyIK-i4XdgQ", "libSceRtc", 1, "libSceRtc", sceRtcGetDayOfWeek);
     LIB_FUNCTION("3O7Ln8AqJ1o", "libSceRtc", 1, "libSceRtc", sceRtcGetDaysInMonth);
     LIB_FUNCTION("E7AR4o7Ny7E", "libSceRtc", 1, "libSceRtc", sceRtcGetDosTime);
-    LIB_FUNCTION("8w-H19ip48I", "libSceRtc", 1, "libSceRtc", sceRtcGetTick);
     LIB_FUNCTION("jMNwqYr4R-k", "libSceRtc", 1, "libSceRtc", sceRtcGetTickResolution);
     LIB_FUNCTION("BtqmpTRXHgk", "libSceRtc", 1, "libSceRtc", sceRtcGetTime_t);
-    LIB_FUNCTION("jfRO0uTjtzA", "libSceRtc", 1, "libSceRtc", sceRtcGetWin32FileTime);
     LIB_FUNCTION("LlodCMDbk3o", "libSceRtc", 1, "libSceRtc", sceRtcInit);
     LIB_FUNCTION("Ug8pCwQvh0c", "libSceRtc", 1, "libSceRtc", sceRtcIsLeapYear);
     LIB_FUNCTION("NxEI1KByvCI", "libSceRtc", 1, "libSceRtc", sceRtcParseDateTime);
@@ -1217,15 +1176,12 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("qhDBtIo+auw", "libSceRtc", 1, "libSceRtc", sceRtcSetCurrentNetworkTick);
     LIB_FUNCTION("d4fHLCGmY80", "libSceRtc", 1, "libSceRtc", sceRtcSetCurrentTick);
     LIB_FUNCTION("aYPCd1cChyg", "libSceRtc", 1, "libSceRtc", sceRtcSetDosTime);
-    LIB_FUNCTION("ueega6v3GUw", "libSceRtc", 1, "libSceRtc", sceRtcSetTick);
     LIB_FUNCTION("bDEVVP4bTjQ", "libSceRtc", 1, "libSceRtc", sceRtcSetTime_t);
-    LIB_FUNCTION("n5JiAJXsbcs", "libSceRtc", 1, "libSceRtc", sceRtcSetWin32FileTime);
     LIB_FUNCTION("NR1J0N7L2xY", "libSceRtc", 1, "libSceRtc", sceRtcTickAddDays);
     LIB_FUNCTION("MDc5cd8HfCA", "libSceRtc", 1, "libSceRtc", sceRtcTickAddHours);
     LIB_FUNCTION("XPIiw58C+GM", "libSceRtc", 1, "libSceRtc", sceRtcTickAddMicroseconds);
     LIB_FUNCTION("mn-tf4QiFzk", "libSceRtc", 1, "libSceRtc", sceRtcTickAddMinutes);
     LIB_FUNCTION("CL6y9q-XbuQ", "libSceRtc", 1, "libSceRtc", sceRtcTickAddMonths);
-    LIB_FUNCTION("07O525HgICs", "libSceRtc", 1, "libSceRtc", sceRtcTickAddSeconds);
     LIB_FUNCTION("AqVMssr52Rc", "libSceRtc", 1, "libSceRtc", sceRtcTickAddTicks);
     LIB_FUNCTION("gI4t194c2W8", "libSceRtc", 1, "libSceRtc", sceRtcTickAddWeeks);
     LIB_FUNCTION("-5y2uJ62qS8", "libSceRtc", 1, "libSceRtc", sceRtcTickAddYears);
