@@ -10,6 +10,23 @@
 
 namespace Libraries::LibcInternal {
 
+// Deterministic C-locale classification, independent of host locale.
+s32 PS4_SYSV_ABI internal_isdigit(s32 c) { return c >= '0' && c <= '9'; }
+s32 PS4_SYSV_ABI internal_isupper(s32 c) { return c >= 'A' && c <= 'Z'; }
+s32 PS4_SYSV_ABI internal_islower(s32 c) { return c >= 'a' && c <= 'z'; }
+s32 PS4_SYSV_ABI internal_isalpha(s32 c) { return internal_isupper(c) || internal_islower(c); }
+s32 PS4_SYSV_ABI internal_isalnum(s32 c) { return internal_isalpha(c) || internal_isdigit(c); }
+s32 PS4_SYSV_ABI internal_isspace(s32 c) { return c == ' ' || (c >= 9 && c <= 13); }
+s32 PS4_SYSV_ABI internal_isblank(s32 c) { return c == ' ' || c == 9; }
+s32 PS4_SYSV_ABI internal_isxdigit(s32 c) { return internal_isdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+s32 PS4_SYSV_ABI internal_iscntrl(s32 c) { return (c >= 0 && c < 32) || c == 127; }
+s32 PS4_SYSV_ABI internal_isprint(s32 c) { return c >= 32 && c <= 126; }
+s32 PS4_SYSV_ABI internal_isgraph(s32 c) { return c >= 33 && c <= 126; }
+s32 PS4_SYSV_ABI internal_ispunct(s32 c) { return internal_isgraph(c) && !internal_isalnum(c); }
+s32 PS4_SYSV_ABI internal_tolower(s32 c) { return internal_isupper(c) ? c + ('a' - 'A') : c; }
+s32 PS4_SYSV_ABI internal_toupper(s32 c) { return internal_islower(c) ? c - ('a' - 'A') : c; }
+
+
 const char* PS4_SYSV_ABI internal_strrchr(const char* src, int c) { return std::strrchr(src, c); }
 const char* PS4_SYSV_ABI internal_strstr(const char* src, const char* needle) { return std::strstr(src, needle); }
 size_t PS4_SYSV_ABI internal_strnlen(const char* src, size_t n) { return [&] { size_t i = 0; while (i < n && src[i]) ++i; return i; }(); }
@@ -82,6 +99,20 @@ const char* PS4_SYSV_ABI internal_strchr(const char* str, int c) {
 }
 
 void RegisterlibSceLibcInternalStr(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("JWBr5N8zyNE", "libSceLibcInternal", 1, "libSceLibcInternal", internal_isdigit);
+    LIB_FUNCTION("GcFKlTJEMkI", "libSceLibcInternal", 1, "libSceLibcInternal", internal_isupper);
+    LIB_FUNCTION("KqYTqtSfGos", "libSceLibcInternal", 1, "libSceLibcInternal", internal_islower);
+    LIB_FUNCTION("+xU0WKT8mDc", "libSceLibcInternal", 1, "libSceLibcInternal", internal_isalpha);
+    LIB_FUNCTION("4uJJNi+C9wk", "libSceLibcInternal", 1, "libSceLibcInternal", internal_isalnum);
+    LIB_FUNCTION("wazw2x2m3DQ", "libSceLibcInternal", 1, "libSceLibcInternal", internal_isspace);
+    LIB_FUNCTION("lhnrCOBiTGo", "libSceLibcInternal", 1, "libSceLibcInternal", internal_isblank);
+    LIB_FUNCTION("srzSVSbKn7M", "libSceLibcInternal", 1, "libSceLibcInternal", internal_isxdigit);
+    LIB_FUNCTION("akpGErA1zdg", "libSceLibcInternal", 1, "libSceLibcInternal", internal_iscntrl);
+    LIB_FUNCTION("eGkOpTojJl4", "libSceLibcInternal", 1, "libSceLibcInternal", internal_isprint);
+    LIB_FUNCTION("rrgxakQtvc0", "libSceLibcInternal", 1, "libSceLibcInternal", internal_isgraph);
+    LIB_FUNCTION("I6Z-684E2C4", "libSceLibcInternal", 1, "libSceLibcInternal", internal_ispunct);
+    LIB_FUNCTION("PqF+kHW-2WQ", "libSceLibcInternal", 1, "libSceLibcInternal", internal_tolower);
+    LIB_FUNCTION("TYE4irxSmko", "libSceLibcInternal", 1, "libSceLibcInternal", internal_toupper);
     LIB_FUNCTION("9yDWMxEFdJU", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strrchr);
     LIB_FUNCTION("viiwFMaNamA", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strstr);
     LIB_FUNCTION("5jNubw4vlAA", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strnlen);
@@ -101,6 +132,20 @@ void RegisterlibSceLibcInternalStr(Core::Loader::SymbolsResolver* sym) {
 
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 void RegisterFexLibcStrAliases(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("JWBr5N8zyNE", "libc", 1, "libc", internal_isdigit);
+    LIB_FUNCTION("GcFKlTJEMkI", "libc", 1, "libc", internal_isupper);
+    LIB_FUNCTION("KqYTqtSfGos", "libc", 1, "libc", internal_islower);
+    LIB_FUNCTION("+xU0WKT8mDc", "libc", 1, "libc", internal_isalpha);
+    LIB_FUNCTION("4uJJNi+C9wk", "libc", 1, "libc", internal_isalnum);
+    LIB_FUNCTION("wazw2x2m3DQ", "libc", 1, "libc", internal_isspace);
+    LIB_FUNCTION("lhnrCOBiTGo", "libc", 1, "libc", internal_isblank);
+    LIB_FUNCTION("srzSVSbKn7M", "libc", 1, "libc", internal_isxdigit);
+    LIB_FUNCTION("akpGErA1zdg", "libc", 1, "libc", internal_iscntrl);
+    LIB_FUNCTION("eGkOpTojJl4", "libc", 1, "libc", internal_isprint);
+    LIB_FUNCTION("rrgxakQtvc0", "libc", 1, "libc", internal_isgraph);
+    LIB_FUNCTION("I6Z-684E2C4", "libc", 1, "libc", internal_ispunct);
+    LIB_FUNCTION("PqF+kHW-2WQ", "libc", 1, "libc", internal_tolower);
+    LIB_FUNCTION("TYE4irxSmko", "libc", 1, "libc", internal_toupper);
     LIB_FUNCTION("9yDWMxEFdJU", "libc", 1, "libc", internal_strrchr);
     LIB_FUNCTION("viiwFMaNamA", "libc", 1, "libc", internal_strstr);
     LIB_FUNCTION("5jNubw4vlAA", "libc", 1, "libc", internal_strnlen);
