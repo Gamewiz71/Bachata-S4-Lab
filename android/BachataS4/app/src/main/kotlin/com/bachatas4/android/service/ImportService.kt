@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
@@ -58,8 +59,8 @@ import kotlin.coroutines.coroutineContext
 /**
  * Imports a user-selected game folder or PS4 `.pkg` into app storage.
  *
- * Runs as a normal (non-foreground) service. Progress updates [ImportManager]
- * and optional status-bar notifications (no startForeground).
+ * User-initiated local file processing runs as a dataSync foreground service
+ * so changing apps does not interrupt long package imports.
  */
 @AndroidEntryPoint
 class ImportService : Service() {
@@ -69,8 +70,11 @@ class ImportService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var importJob: Job? = null
-    private var passcodeWaiter: CompletableDeferred<String?>? = null
-    private var copyConfirmWaiter: CompletableDeferred<Boolean>? = null
+    @Volatile private var passcodeWaiter: CompletableDeferred<String?>? = null
+    @Volatile private var copyConfirmWaiter: CompletableDeferred<Boolean>? = null
+
+    @Volatile private var foregroundActive = false
+    @Volatile private var cancellationReason: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -78,16 +82,30 @@ class ImportService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+        if (action == ImportManager.ACTION_IMPORT || action == ImportManager.ACTION_IMPORT_PKGS) {
+            if (!foregroundActive) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification("Preparing game import…", 0, 0, ongoing = true, indeterminate = true),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+                foregroundActive = true
+                cancellationReason = null
+            }
+        }
         when (intent?.action) {
             ImportManager.ACTION_CANCEL -> {
                 Log.i(TAG, "cancel requested")
-                PkgExtractor.nativeCancel()
-                passcodeWaiter?.complete(null)
-                copyConfirmWaiter?.complete(false)
-                importJob?.cancel()
-                getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
-                if (importJob?.isActive != true) {
-                    ImportManager.reset()
+                cancellationReason = "Cancelled by user"
+                val job = importJob
+                if (job != null && !job.isCompleted) {
+                    runCatching { PkgExtractor.nativeCancel() }
+                    passcodeWaiter?.complete(null)
+                    copyConfirmWaiter?.complete(false)
+                    job.cancel(CancellationException("Cancelled by user"))
+                    // The worker owns staging cleanup; do not destroy it before cleanup runs.
+                } else {
                     stopSelf()
                 }
                 return START_NOT_STICKY
@@ -163,12 +181,30 @@ class ImportService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onDestroy() {
-        importJob?.cancel()
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        cancellationReason = "Android background import time limit reached"
+        runCatching { PkgExtractor.nativeCancel() }
         passcodeWaiter?.complete(null)
         copyConfirmWaiter?.complete(false)
+        importJob?.cancel(CancellationException(cancellationReason ?: "Import timed out"))
+        ImportManager.update(ImportProgress.Failed(InstallErrorCode.CANCELLED, cancellationReason ?: "Import timed out"))
+        notifyDone("Import stopped: Android background time limit reached")
+        stopSelf()
+    }
+
+    override fun onDestroy() {
         if (ImportManager.isBusy()) {
-            ImportManager.reset()
+            val reason = cancellationReason ?: "Android stopped the import service before completion"
+            cancellationReason = reason
+            runCatching { PkgExtractor.nativeCancel() }
+            ImportManager.update(ImportProgress.Failed(InstallErrorCode.CANCELLED, reason))
+        }
+        importJob?.cancel(CancellationException(cancellationReason ?: "Import service stopped"))
+        passcodeWaiter?.complete(null)
+        copyConfirmWaiter?.complete(false)
+        if (foregroundActive) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            foregroundActive = false
         }
         scope.cancel()
         super.onDestroy()
@@ -441,6 +477,8 @@ class ImportService : Service() {
                 )
             }
 
+            val confirmWaiter = CompletableDeferred<Boolean>()
+            copyConfirmWaiter = confirmWaiter
             ImportManager.update(
                 ImportProgress.NeedCopyConfirm(
                     contentId = probe.contentId,
@@ -457,12 +495,10 @@ class ImportService : Service() {
             )
             jobStore.update(job)
             updateNotification("Confirm storage for PKG import", indeterminate = true)
-            val confirmWaiter = CompletableDeferred<Boolean>()
-            copyConfirmWaiter = confirmWaiter
             val confirmed = confirmWaiter.await()
             copyConfirmWaiter = null
             if (!confirmed) {
-                throw CancellationException("cancelled")
+                throw CancellationException("Storage confirmation cancelled")
             }
             Log.i(TAG, "pkg copy confirmed; free=$free required=$required")
 
@@ -541,7 +577,7 @@ class ImportService : Service() {
                         usedPasscode = candidate
                         break
                     }
-                    if (result.status == PkgStatus.CANCELLED) throw CancellationException("cancelled")
+                    if (result.status == PkgStatus.CANCELLED) throw CancellationException(result.message ?: "Native PKG extraction cancelled")
                     if (result.status != PkgStatus.NEED_PASSCODE) {
                         error(result.message ?: "PKG extract failed")
                     }
@@ -549,23 +585,23 @@ class ImportService : Service() {
 
                 if (extractStatus != PkgStatus.OK) {
                     Log.i(TAG, "pkg need user passcode contentId=${probe.contentId}")
+                    val waiter = CompletableDeferred<String?>()
+                    passcodeWaiter = waiter
                     ImportManager.update(
                         ImportProgress.NeedPasscode(probe.contentId, probe.titleHint),
                     )
                     updateNotification("Passcode required", indeterminate = true)
-                    val waiter = CompletableDeferred<String?>()
-                    passcodeWaiter = waiter
                     val userCode = waiter.await()
                     passcodeWaiter = null
                     if (userCode.isNullOrBlank()) {
-                        throw CancellationException("cancelled")
+                        throw CancellationException("Passcode entry cancelled")
                     }
                     Log.i(TAG, "pkg user passcode received len=${userCode.length}")
                     val result = withContext(Dispatchers.IO) {
                         extractWithProgress(fd, staging!!, userCode, displayName)
                     }
                     Log.i(TAG, "pkg extract with user passcode result=${result.status} msg=${result.message}")
-                    if (result.status == PkgStatus.CANCELLED) throw CancellationException("cancelled")
+                    if (result.status == PkgStatus.CANCELLED) throw CancellationException(result.message ?: "Native PKG extraction cancelled")
                     if (result.status != PkgStatus.OK) {
                         error(result.message ?: "Wrong passcode or extract failed")
                     }
@@ -800,24 +836,24 @@ class ImportService : Service() {
                             usedPasscode = candidate
                             break
                         }
-                        if (result.status == PkgStatus.CANCELLED) throw CancellationException("cancelled")
+                        if (result.status == PkgStatus.CANCELLED) throw CancellationException(result.message ?: "Native PKG extraction cancelled")
                         if (result.status != PkgStatus.NEED_PASSCODE) {
                             error(result.message ?: "PKG extract failed")
                         }
                     }
                     if (extractStatus != PkgStatus.OK) {
                         Log.i(TAG, "pkg batch need user passcode contentId=${probe.contentId}")
-                        ImportManager.update(ImportProgress.NeedPasscode(probe.contentId, probe.titleHint))
-                        updateNotification("Passcode required", indeterminate = true)
                         val waiter = CompletableDeferred<String?>()
                         passcodeWaiter = waiter
+                        ImportManager.update(ImportProgress.NeedPasscode(probe.contentId, probe.titleHint))
+                        updateNotification("Passcode required", indeterminate = true)
                         val userCode = waiter.await()
                         passcodeWaiter = null
-                        if (userCode.isNullOrBlank()) throw CancellationException("cancelled")
+                        if (userCode.isNullOrBlank()) throw CancellationException("Passcode entry cancelled")
                         val result = withContext(Dispatchers.IO) {
                             extractWithProgress(fd, staging, userCode, displayName)
                         }
-                        if (result.status == PkgStatus.CANCELLED) throw CancellationException("cancelled")
+                        if (result.status == PkgStatus.CANCELLED) throw CancellationException(result.message ?: "Native PKG extraction cancelled")
                         if (result.status != PkgStatus.OK) {
                             error(result.message ?: "Wrong passcode or extract failed")
                         }
@@ -882,7 +918,10 @@ class ImportService : Service() {
             )
             notifyDone("$baseTitle: ${overlays.size} package(s) installed")
         } catch (failure: Throwable) {
-            if (failure is CancellationException) throw failure
+            if (failure is CancellationException) {
+                handleFailure(failure)
+                return
+            }
             Log.e(TAG, "pkg batch failed", failure)
             ImportManager.update(
                 ImportProgress.BatchFailed(
@@ -1056,9 +1095,10 @@ class ImportService : Service() {
         if (failure is CancellationException ||
             (failure is InstallException && failure.code == InstallErrorCode.CANCELLED)
         ) {
-            Log.i(TAG, "import cancelled")
-            ImportManager.update(ImportProgress.Failed(InstallErrorCode.CANCELLED, "cancelled"))
-            getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+            val reason = cancellationReason ?: failure.message ?: "Import cancelled"
+            Log.w(TAG, "import cancelled: $reason", failure)
+            ImportManager.update(ImportProgress.Failed(InstallErrorCode.CANCELLED, reason))
+            notifyDone("Import stopped: $reason")
             return
         }
         val (code, message) = when (failure) {
@@ -1084,6 +1124,10 @@ class ImportService : Service() {
     ) : Exception(message)
 
     private fun notifyDone(text: String, ongoing: Boolean = false) {
+        if (foregroundActive) {
+            stopForeground(STOP_FOREGROUND_DETACH)
+            foregroundActive = false
+        }
         getSystemService(NotificationManager::class.java).notify(
             NOTIFICATION_ID,
             buildNotification(text, 0, 0, ongoing = ongoing),

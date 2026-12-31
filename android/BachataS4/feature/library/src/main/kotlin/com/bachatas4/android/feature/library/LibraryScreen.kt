@@ -132,7 +132,8 @@ fun LibraryScreen(
                 }
             }
             is ImportProgress.Failed, is ImportProgress.BatchFailed -> {
-                delay(8_000)
+                // Leave errors visible longer so the user can read the reason.
+                delay(60_000)
                 if (ImportManager.progress.value.let { it is ImportProgress.Failed || it is ImportProgress.BatchFailed }) {
                     ImportManager.reset()
                 }
@@ -166,7 +167,7 @@ fun LibraryScreen(
             putExtra(ImportManager.EXTRA_URI, uri.toString())
             putExtra(ImportManager.EXTRA_MODE, ImportManager.MODE_FOLDER)
         }
-        context.startService(intent)
+        context.startForegroundService(intent)
     }
     val pkgPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -187,7 +188,7 @@ fun LibraryScreen(
             putExtra(ImportManager.EXTRA_URI, uri.toString())
             putExtra(ImportManager.EXTRA_MODE, ImportManager.MODE_PKG)
         }
-        context.startService(intent)
+        context.startForegroundService(intent)
     }
     val requestImport: () -> Unit = {
         if (ImportManager.isBusy()) {
@@ -265,7 +266,7 @@ fun LibraryScreen(
                     putExtra(ImportManager.EXTRA_GAME_ID, state.gameId)
                     putStringArrayListExtra(ImportManager.EXTRA_URIS, ArrayList(state.uris))
                 }
-                context.startService(intent)
+                context.startForegroundService(intent)
                 addPkgsState = null
             },
             onDismiss = { addPkgsState = null },
@@ -339,7 +340,7 @@ fun LibraryScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = passcodeInput.length == 32, onClick = {
                     val intent = Intent(ImportManager.ACTION_SUBMIT_PASSCODE).apply {
                         setClassName(context.packageName, ImportManager.SERVICE_CLASS)
                         putExtra(ImportManager.EXTRA_PASSCODE, passcodeInput)

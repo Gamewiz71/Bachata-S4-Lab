@@ -453,34 +453,34 @@ jobs:
         run: |
           cd android/BachataS4
           bash gradlew --version 2>&1 | tee ../../lab-results/gradle-version.log
-          bash gradlew --build-cache --max-workers=2 :app:checkFdroidDebugAarMetadata -PVERSION_NAME=0.1.8-lab.3 -PVERSION_CODE=26081402 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle-preflight.log
+          bash gradlew --build-cache --max-workers=2 :app:checkFdroidDebugAarMetadata -PVERSION_NAME=0.1.8-lab.4 -PVERSION_CODE=26081403 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle-preflight.log
       - name: Build F-Droid debug APK
         run: |
           cd android/BachataS4
-          bash gradlew --build-cache --max-workers=2 :feature:library:testDebugUnitTest --tests "*GameFileArchiveTest" :app:assembleFdroidDebug -PVERSION_NAME=0.1.8-lab.3 -PVERSION_CODE=26081402 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle.log
+          bash gradlew --build-cache --max-workers=2 :feature:library:testDebugUnitTest --tests "*GameFileArchiveTest" :app:assembleFdroidDebug -PVERSION_NAME=0.1.8-lab.4 -PVERSION_CODE=26081403 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle.log
       - name: Verify the exact APK contains its real runtime
         run: |
           apk=android/BachataS4/app/build/outputs/apk/fdroid/debug/app-fdroid-debug.apk
           node runtime/tests/verify-apk-runtime.mjs "$apk" 2>&1 | tee lab-results/apk-verification.log
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | tee lab-results/signature.txt
           mkdir -p lab-apk
-          cp "$apk" lab-apk/Bachata-S4-Lab-0.1.8-3.apk
+          cp "$apk" lab-apk/Bachata-S4-Lab-0.1.8-4.apk
           sha256sum lab-apk/*.apk | tee lab-results/apk-sha256.txt
       - name: Upload verified APK
         uses: actions/upload-artifact@v4
         with:
-          name: Bachata-S4-Lab-0.1.8-3
-          path: lab-apk/Bachata-S4-Lab-0.1.8-3.apk
+          name: Bachata-S4-Lab-0.1.8-4
+          path: lab-apk/Bachata-S4-Lab-0.1.8-4.apk
           if-no-files-found: error
           retention-days: 14
       - name: Build device instrumentation APK
         run: |
           cd android/BachataS4
-          bash gradlew --build-cache --max-workers=2 :app:assembleFdroidDebugAndroidTest -PVERSION_NAME=0.1.8-lab.3 -PVERSION_CODE=26081402 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle-device-tests.log
+          bash gradlew --build-cache --max-workers=2 :app:assembleFdroidDebugAndroidTest -PVERSION_NAME=0.1.8-lab.4 -PVERSION_CODE=26081403 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle-device-tests.log
       - name: Upload device instrumentation APK separately
         uses: actions/upload-artifact@v4
         with:
-          name: Bachata-S4-Lab-0.1.8-3-androidTest
+          name: Bachata-S4-Lab-0.1.8-4-androidTest
           path: android/BachataS4/app/build/outputs/apk/androidTest/fdroid/debug/*.apk
           if-no-files-found: error
           retention-days: 14
@@ -536,3 +536,33 @@ jobs:
           path: lab-probe-report.json
           if-no-files-found: warn
           retention-days: 14
+
+  publish-lab4:
+    needs: [android, arm64-probes]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Bachata-S4-Lab-0.1.8-4
+          path: release-apk
+      - name: Publish verified standalone diagnostic APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=release-apk/Bachata-S4-Lab-0.1.8-4.apk
+          test -s "$apk"
+          sha=$(sha256sum "$apk" | cut -d' ' -f1)
+          tag=lab-0.1.8-4
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite."
+            exit 0
+          fi
+          gh release create "$tag" "$apk" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title 'Bachata S4 Lab 4 (background import fix)' \
+            --notes "Experimental side-by-side APK. Foreground game imports and clearer cancellation reporting. Device validation pending. SHA-256: $sha"
