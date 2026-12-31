@@ -1,12 +1,20 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstring>
+#include <mutex>
+#include <unordered_map>
+
 #include "ngs2_error.h"
 #include "ngs2_impl.h"
 
 #include "common/logging/log.h"
 #include "core/libraries/error_codes.h"
 #include "core/libraries/kernel/kernel.h"
+#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+#include "core/guest_cpu/guest_callback.h"
+#include "core/guest_cpu/hle_call_adapter.h"
+#endif
 
 using namespace Libraries::Kernel;
 
@@ -61,13 +69,64 @@ s32 StackBufferOpen(StackBuffer* stackBuffer, void* bufferStart, size_t bufferSi
     return ORBIS_OK;
 }
 
-s32 SystemCleanup(OrbisNgs2Handle systemHandle, OrbisNgs2ContextBufferInfo* outInfo) {
-    if (!systemHandle) {
-        return ORBIS_NGS2_ERROR_INVALID_HANDLE;
+namespace {
+struct LiveSystem {
+    OrbisNgs2ContextBufferInfo bufferInfo;
+    OrbisNgs2BufferFreeHandler freeHandler;
+};
+std::mutex systemsMutex;
+std::unordered_map<OrbisNgs2Handle, LiveSystem> systems;
+} // namespace
+
+s32 InvokeBufferHandler(OrbisNgs2BufferAllocHandler handler,
+                        OrbisNgs2ContextBufferInfo* info) {
+    if (!handler || !info) {
+        return ORBIS_NGS2_ERROR_INVALID_BUFFER_ALLOCATOR;
     }
+#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+    // The callback is x86-64 guest code, not an AArch64 function pointer.
+    if (!Core::GuestCpu::IsGuestFunctionAddress(reinterpret_cast<const void*>(handler)) ||
+        !Core::GuestCpu::PublishHostRange(info, sizeof(*info), true)) {
+        LOG_ERROR(Lib_Ngs2, "Cannot publish NGS2 guest allocator callback buffer");
+        return ORBIS_NGS2_ERROR_UNABLE_CALLBACK;
+    }
+    auto* linker = Common::Singleton<Core::Linker>::Instance();
+    const std::array<u64, 1> args{reinterpret_cast<u64>(info)};
+    const auto result = linker->RunGuestFunction(reinterpret_cast<VAddr>(handler), args);
+    const bool revoked = Core::GuestCpu::RevokeHostRange(info);
+    if (!revoked || std::holds_alternative<Core::GuestExecutionFailure>(result)) {
+        LOG_ERROR(Lib_Ngs2, "NGS2 guest allocator callback failed");
+        return ORBIS_NGS2_ERROR_UNABLE_CALLBACK;
+    }
+    return static_cast<s32>(std::get<u64>(result));
+#else
+    return handler(info);
+#endif
+}
 
-    // TODO
-
+s32 SystemCleanup(OrbisNgs2Handle systemHandle, OrbisNgs2ContextBufferInfo* outInfo) {
+    LiveSystem system{};
+    {
+        std::lock_guard lock{systemsMutex};
+        const auto it = systems.find(systemHandle);
+        if (it == systems.end()) {
+            return ORBIS_NGS2_ERROR_INVALID_SYSTEM_HANDLE;
+        }
+        system = it->second;
+        systems.erase(it);
+    }
+    // Guest free handlers can call back into HLE: never hold the registry lock.
+    if (system.freeHandler) {
+        const s32 result = InvokeBufferHandler(system.freeHandler, &system.bufferInfo);
+        if (result < 0) {
+            // A failing callback may already have freed the allocation.
+            // Do not restore the handle and risk a second free.
+            return result;
+        }
+    }
+    if (outInfo) {
+        *outInfo = system.bufferInfo;
+    }
     return ORBIS_OK;
 }
 
@@ -88,7 +147,7 @@ s32 SystemSetupCore(StackBuffer* stackBuffer, const OrbisNgs2SystemOption* optio
         return ORBIS_NGS2_ERROR_INVALID_MAX_GRAIN_SAMPLES;
     }
 
-    if (numGrainSamples < 64 || numGrainSamples > 1024 || (numGrainSamples & 63) != 0) {
+    if (numGrainSamples < 64 || numGrainSamples > maxGrainSamples || (numGrainSamples & 63) != 0) {
         LOG_ERROR(Lib_Ngs2, "Invalid system option (numGrainSamples={},x64)", numGrainSamples);
         return ORBIS_NGS2_ERROR_INVALID_NUM_GRAIN_SAMPLES;
     }
@@ -101,8 +160,7 @@ s32 SystemSetupCore(StackBuffer* stackBuffer, const OrbisNgs2SystemOption* optio
     }
 
     if (outSystem) {
-        // dummy handle
-        outSystem->systemHandle = 1;
+        outSystem->systemHandle = reinterpret_cast<OrbisNgs2Handle>(stackBuffer->base);
     }
 
     return ORBIS_OK;
@@ -115,7 +173,13 @@ s32 SystemSetup(const OrbisNgs2SystemOption* option, OrbisNgs2ContextBufferInfo*
     SystemInternal setupResult;
     void* systemList = NULL;
     size_t requiredBufferSize = 0;
-    u32 result = ORBIS_NGS2_ERROR_INVALID_BUFFER_SIZE;
+    s32 result = ORBIS_NGS2_ERROR_INVALID_BUFFER_SIZE;
+    if (outHandle) {
+        *outHandle = 0;
+    }
+    if (!hostBufferInfo) {
+        return ORBIS_NGS2_ERROR_INVALID_BUFFER_INFO;
+    }
 
     if (option) {
         if (option->size != 64) {
@@ -148,6 +212,9 @@ s32 SystemSetup(const OrbisNgs2SystemOption* option, OrbisNgs2ContextBufferInfo*
         return ORBIS_NGS2_ERROR_INVALID_BUFFER_ADDRESS;
     }
 
+    if (reinterpret_cast<uintptr_t>(hostBufferInfo->hostBuffer) % 8 != 0) {
+        return ORBIS_NGS2_ERROR_INVALID_BUFFER_ALIGN;
+    }
     if (hostBufferInfo->hostBufferSize < requiredBufferSize) {
         LOG_ERROR(Lib_Ngs2, "Invalid system buffer size ({}<{}[byte])",
                   hostBufferInfo->hostBufferSize, requiredBufferSize);
@@ -173,11 +240,13 @@ s32 SystemSetup(const OrbisNgs2SystemOption* option, OrbisNgs2ContextBufferInfo*
 
     OrbisNgs2Handle systemHandle = setupResult.systemHandle;
     if (hostBufferInfo->hostBufferSize >= requiredBufferSize) {
+        std::lock_guard lock{systemsMutex};
+        if (!systems.try_emplace(systemHandle, LiveSystem{*hostBufferInfo, hostFree}).second) {
+            return ORBIS_NGS2_ERROR_INVALID_BUFFER_ADDRESS;
+        }
         *outHandle = systemHandle;
         return ORBIS_OK;
     }
-
-    SystemCleanup(systemHandle, 0);
 
     LOG_ERROR(Lib_Ngs2, "Invalid system buffer size ({}<{}[byte])", hostBufferInfo->hostBufferSize,
               requiredBufferSize);
@@ -185,3 +254,4 @@ s32 SystemSetup(const OrbisNgs2SystemOption* option, OrbisNgs2ContextBufferInfo*
 }
 
 } // namespace Libraries::Ngs2
+

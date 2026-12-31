@@ -151,46 +151,39 @@ s32 PS4_SYSV_ABI sceNgs2SystemCreate(const OrbisNgs2SystemOption* option,
 s32 PS4_SYSV_ABI sceNgs2SystemCreateWithAllocator(const OrbisNgs2SystemOption* option,
                                                   const OrbisNgs2BufferAllocator* allocator,
                                                   OrbisNgs2Handle* outHandle) {
-    s32 result;
-    if (allocator && allocator->allocHandler != 0) {
-        OrbisNgs2BufferAllocHandler hostAlloc = allocator->allocHandler;
-        if (outHandle) {
-            OrbisNgs2BufferFreeHandler hostFree = allocator->freeHandler;
-            OrbisNgs2ContextBufferInfo bufferInfo;
-            result = SystemSetup(option, &bufferInfo, 0, 0);
-            if (result >= 0) {
-                uintptr_t sysUserData = allocator->userData;
-                result = hostAlloc(&bufferInfo);
-                if (result >= 0) {
-                    OrbisNgs2Handle* handleCopy = outHandle;
-                    result = SystemSetup(option, &bufferInfo, hostFree, handleCopy);
-                    if (result < 0) {
-                        if (hostFree) {
-                            hostFree(&bufferInfo);
-                        }
-                    }
-                }
-            }
-        } else {
-            result = ORBIS_NGS2_ERROR_INVALID_OUT_ADDRESS;
-            LOG_ERROR(Lib_Ngs2, "Invalid system handle address {}", (void*)outHandle);
-        }
-    } else {
-        result = ORBIS_NGS2_ERROR_INVALID_BUFFER_ALLOCATOR;
-        LOG_ERROR(Lib_Ngs2, "Invalid system buffer allocator {}", (void*)allocator);
+    LOG_INFO(Lib_Ngs2, "Creating NGS2 system with allocator");
+    if (!outHandle) {
+        return ORBIS_NGS2_ERROR_INVALID_OUT_ADDRESS;
     }
-    LOG_INFO(Lib_Ngs2, "called");
+    *outHandle = 0;
+    if (!allocator || !allocator->allocHandler) {
+        return ORBIS_NGS2_ERROR_INVALID_BUFFER_ALLOCATOR;
+    }
+    OrbisNgs2ContextBufferInfo bufferInfo{};
+    s32 result = SystemSetup(option, &bufferInfo, nullptr, nullptr);
+    if (result < 0) {
+        return result;
+    }
+    bufferInfo.userData = allocator->userData;
+    result = InvokeBufferHandler(allocator->allocHandler, &bufferInfo);
+    if (result < 0) {
+        return result;
+    }
+    result = SystemSetup(option, &bufferInfo, allocator->freeHandler, outHandle);
+    if (result < 0 && bufferInfo.hostBuffer && allocator->freeHandler) {
+        const s32 cleanupResult = InvokeBufferHandler(allocator->freeHandler, &bufferInfo);
+        if (cleanupResult < 0) {
+            LOG_ERROR(Lib_Ngs2, "NGS2 allocation cleanup failed: {}", cleanupResult);
+        }
+    }
+    LOG_INFO(Lib_Ngs2, "NGS2 system creation result {}", result);
     return result;
 }
 
 s32 PS4_SYSV_ABI sceNgs2SystemDestroy(OrbisNgs2Handle systemHandle,
                                       OrbisNgs2ContextBufferInfo* outBufferInfo) {
-    if (!systemHandle) {
-        LOG_ERROR(Lib_Ngs2, "systemHandle is nullptr");
-        return ORBIS_NGS2_ERROR_INVALID_SYSTEM_HANDLE;
-    }
-    LOG_INFO(Lib_Ngs2, "called");
-    return ORBIS_OK;
+    LOG_INFO(Lib_Ngs2, "Destroying NGS2 system {}", systemHandle);
+    return SystemCleanup(systemHandle, outBufferInfo);
 }
 
 s32 PS4_SYSV_ABI sceNgs2SystemEnumHandles(OrbisNgs2Handle* aOutHandle, u32 maxHandles) {
@@ -589,3 +582,4 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
 };
 
 } // namespace Libraries::Ngs2
+

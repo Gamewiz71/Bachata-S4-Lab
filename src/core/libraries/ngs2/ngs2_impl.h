@@ -172,8 +172,10 @@ s32 SystemSetupCore(StackBuffer* stackBuffer, const OrbisNgs2SystemOption* optio
 
 s32 HandleReportInvalid(OrbisNgs2Handle handle, u32 handleType);
 void* MemoryClear(void* buffer, size_t size);
+s32 InvokeBufferHandler(OrbisNgs2BufferAllocHandler handler, OrbisNgs2ContextBufferInfo* info);
 s32 SystemCleanup(OrbisNgs2Handle systemHandle, OrbisNgs2ContextBufferInfo* outInfo);
 s32 SystemSetup(const OrbisNgs2SystemOption* option, OrbisNgs2ContextBufferInfo* hostBufferInfo,
                 OrbisNgs2BufferFreeHandler hostFree, OrbisNgs2Handle* outHandle);
 
 } // namespace Libraries::Ngs2
+
