@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstring>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/libraries/error_codes.h"
@@ -8,6 +9,14 @@
 #include "libc_internal_str.h"
 
 namespace Libraries::LibcInternal {
+
+const char* PS4_SYSV_ABI internal_strrchr(const char* src, int c) { return std::strrchr(src, c); }
+const char* PS4_SYSV_ABI internal_strstr(const char* src, const char* needle) { return std::strstr(src, needle); }
+size_t PS4_SYSV_ABI internal_strnlen(const char* src, size_t n) { return [&] { size_t i = 0; while (i < n && src[i]) ++i; return i; }(); }
+size_t PS4_SYSV_ABI internal_strspn(const char* src, const char* accept) { return std::strspn(src, accept); }
+size_t PS4_SYSV_ABI internal_strcspn(const char* src, const char* reject) { return std::strcspn(src, reject); }
+const char* PS4_SYSV_ABI internal_strpbrk(const char* src, const char* accept) { return std::strpbrk(src, accept); }
+
 
 s32 PS4_SYSV_ABI internal_strcpy_s(char* dest, size_t dest_size, const char* src) {
 #ifdef _WIN64
@@ -73,6 +82,12 @@ const char* PS4_SYSV_ABI internal_strchr(const char* str, int c) {
 }
 
 void RegisterlibSceLibcInternalStr(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("9yDWMxEFdJU", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strrchr);
+    LIB_FUNCTION("viiwFMaNamA", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strstr);
+    LIB_FUNCTION("5jNubw4vlAA", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strnlen);
+    LIB_FUNCTION("-kU6bB4M-+k", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strspn);
+    LIB_FUNCTION("q0F6yS-rCms", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strcspn);
+    LIB_FUNCTION("kDZvoVssCgQ", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strpbrk);
     LIB_FUNCTION("5Xa2ACNECdo", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strcpy_s);
     LIB_FUNCTION("K+gcnFFJKVc", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strcat_s);
     LIB_FUNCTION("Ovb2dSJOAuE", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strcmp);
@@ -86,6 +101,12 @@ void RegisterlibSceLibcInternalStr(Core::Loader::SymbolsResolver* sym) {
 
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 void RegisterFexLibcStrAliases(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("9yDWMxEFdJU", "libc", 1, "libc", internal_strrchr);
+    LIB_FUNCTION("viiwFMaNamA", "libc", 1, "libc", internal_strstr);
+    LIB_FUNCTION("5jNubw4vlAA", "libc", 1, "libc", internal_strnlen);
+    LIB_FUNCTION("-kU6bB4M-+k", "libc", 1, "libc", internal_strspn);
+    LIB_FUNCTION("q0F6yS-rCms", "libc", 1, "libc", internal_strcspn);
+    LIB_FUNCTION("kDZvoVssCgQ", "libc", 1, "libc", internal_strpbrk);
     LIB_FUNCTION("kiZSXIWd9vg", "libc", 1, "libc", internal_strcpy);
     LIB_FUNCTION("Ls4tzzhimqQ", "libc", 1, "libc", internal_strcat);
     LIB_FUNCTION("j4ViWNHEgww", "libc", 1, "libc", internal_strlen);
