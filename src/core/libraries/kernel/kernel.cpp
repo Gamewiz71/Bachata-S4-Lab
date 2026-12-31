@@ -22,6 +22,7 @@
 #include "core/libraries/kernel/orbis_error.h"
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/process.h"
+#include "core/libraries/kernel/sanitizer_hooks.h"
 #include "core/libraries/kernel/threads.h"
 #include "core/libraries/kernel/threads/exception.h"
 #include "core/libraries/kernel/threads/pthread.h"
@@ -249,14 +250,6 @@ void* PS4_SYSV_ABI _sceKernelSetThreadAtexitCount(s32 count) {
 
 void* PS4_SYSV_ABI _sceKernelSetThreadAtexitReport(s32 report) {
     LOG_TRACE(Kernel, "(STUBBED) report={}", report);
-    return nullptr;
-}
-
-// AddressSanitizer new-replacement hook. When the sanitizer is disabled (the
-// normal case for shipped games) this must return nullptr to signal "no
-// override", not ENOSYS — callers treat the result as a function pointer.
-void* PS4_SYSV_ABI sceKernelGetSanitizerNewReplaceExternal() {
-    LOG_TRACE(Kernel, "(STUBBED) sanitizer disabled, returning nullptr");
     return nullptr;
 }
 
@@ -553,14 +546,11 @@ void RegisterLib(Core::Loader::SymbolsResolver* sym) {
     LIB_FUNCTION("iKJMWrAumPE", "libkernel", 1, "libkernel", getargc);
     LIB_FUNCTION("FJmglmTMdr4", "libkernel", 1, "libkernel", getargv);
 
-    // Dark Souls Remastered (CUSA08692) calls these three libkernel NIDs early
-    // in init. They resolve only to STUB entries in aerolib, so on the FEX backend
-    // they fell back to UnsupportedHleCallAdapter returning ENOSYS(38); the guest
-    // then treated that value as a pointer and tripped an UNREACHABLE -> SIGTRAP
-    // -> exit 133 within ~400ms of launch. Registering the no-op shims above stops
-    // the deref. See diagnose-bachata skill: "HLE gap (the Fios2 class of bug)".
+    // Guest libc initialization, including the optional sanitizer hook tables.
     LIB_FUNCTION("pB-yGZ2nQ9o", "libkernel", 1, "libkernel", _sceKernelSetThreadAtexitCount);
     LIB_FUNCTION("WhCc1w3EhSI", "libkernel", 1, "libkernel", _sceKernelSetThreadAtexitReport);
+    LIB_FUNCTION("py6L8jiVAN8", "libkernel", 1, "libkernel",
+                 sceKernelGetSanitizerMallocReplaceExternal);
     LIB_FUNCTION("bnZxYgAFeA0", "libkernel", 1, "libkernel",
                  sceKernelGetSanitizerNewReplaceExternal);
 }

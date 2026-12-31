@@ -116,7 +116,10 @@ static std::optional<GuestExecutionRange> QueryGuestExecutableMemory(void* conte
 }
 
 static void ReportGuestHleFailure(void*, const GuestCpu::HleCallFailure& failure) {
-    LOG_ERROR(Core_Linker, "FEX HLE call {} failed: {}", failure.name, failure.error);
+    const std::string nid{failure.name.substr(0, failure.name.find('#'))};
+    const auto* symbol = AeroLib::FindByNid(nid.c_str());
+    LOG_ERROR(Core_Linker, "FEX HLE call {} failed: {} (symbol={})", failure.name, failure.error,
+              symbol ? symbol->name : "unknown");
 }
 #endif
 
