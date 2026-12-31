@@ -1515,7 +1515,53 @@ s32 PS4_SYSV_ABI posix_select(s32 nfds, fd_set* readfds, fd_set* writefds, fd_se
 }
 #endif
 
+// Path-based operations must respect the guest mount table and read-only mounts.
+static fs::path ResolveWritablePath(const char* path) {
+    if (!path) { *__Error() = POSIX_EFAULT; return {}; }
+    if (strlen(path) > 255) { *__Error() = POSIX_ENAMETOOLONG; return {}; }
+    bool ro = false;
+    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+    auto host = mnt->GetHostPath(path, &ro);
+    if (host.empty()) { *__Error() = POSIX_ENOENT; return {}; }
+    if (ro) { *__Error() = POSIX_EROFS; return {}; }
+    return host;
+}
+
+s32 PS4_SYSV_ABI posix_truncate(const char* path, s64 length) {
+    if (length < 0) { *__Error() = POSIX_EINVAL; return -1; }
+    const auto host = ResolveWritablePath(path);
+    if (host.empty()) return -1;
+    std::error_code ec;
+    fs::resize_file(host, static_cast<u64>(length), ec);
+    if (ec) { SetPosixErrno(ec.default_error_condition().value()); return -1; }
+    return 0;
+}
+
+s32 PS4_SYSV_ABI sceKernelTruncate(const char* path, s64 length) {
+    return posix_truncate(path, length) < 0 ? ErrnoToSceKernelError(*__Error()) : ORBIS_OK;
+}
+
+s32 PS4_SYSV_ABI posix_chmod(const char* path, u16 mode) {
+    const auto host = ResolveWritablePath(path);
+    if (host.empty()) return -1;
+    // Do not propagate guest setuid/setgid bits onto the host filesystem.
+    std::error_code ec;
+    fs::permissions(host, static_cast<fs::perms>(mode & 0777), fs::perm_options::replace, ec);
+    if (ec) { SetPosixErrno(ec.default_error_condition().value()); return -1; }
+    return 0;
+}
+
+s32 PS4_SYSV_ABI sceKernelChmod(const char* path, u16 mode) {
+    return posix_chmod(path, mode) < 0 ? ErrnoToSceKernelError(*__Error()) : ORBIS_OK;
+}
+
 void RegisterFileSystem(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("WlyEA-sLDf0", "libkernel", 1, "libkernel", sceKernelTruncate);
+    LIB_FUNCTION("fgIsQ10xYVA", "libkernel", 1, "libkernel", sceKernelChmod);
+    LIB_FUNCTION("ayrtszI7GBg", "libkernel", 1, "libkernel", posix_truncate);
+    LIB_FUNCTION("ayrtszI7GBg", "libScePosix", 1, "libkernel", posix_truncate);
+    LIB_FUNCTION("z0dtnPxYgtg", "libkernel", 1, "libkernel", posix_chmod);
+    LIB_FUNCTION("z0dtnPxYgtg", "libScePosix", 1, "libkernel", posix_chmod);
     LIB_FUNCTION("6c3rCVE-fTU", "libkernel", 1, "libkernel", open);
     LIB_FUNCTION("wuCroIGjt2g", "libScePosix", 1, "libkernel", posix_open);
     LIB_FUNCTION("wuCroIGjt2g", "libkernel", 1, "libkernel", posix_open);
