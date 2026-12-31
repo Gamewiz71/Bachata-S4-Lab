@@ -2,20 +2,45 @@ name: Bachata Lab Android baseline
 
 on:
   workflow_dispatch:
+    inputs:
+      force_native_rebuild:
+        description: Ignore binary caches and compile the runtime again
+        type: boolean
+        default: false
+      android_only:
+        description: Require a cached native runtime (do not compile if missing)
+        type: boolean
+        default: false
   push:
     branches: [android-baseline]
     paths:
       - '.github/workflows/bachata-lab-android.yml'
+      - 'android/**'
+      - 'src/**'
+      - 'externals/**'
+      - 'runtime/**'
+      - 'cmake/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'dist/**'
+      - 'CMakeLists.txt'
+      - 'CMake*Presets.json'
+      - 'CMakeSettings.json'
+      - '.gitmodules'
+      - 'LICENSE*'
+      - 'LICENSES/**'
 
 permissions:
   contents: read
 
 concurrency:
-  group: bachata-lab-android-${{ github.ref }}
+  group: bachata-incremental-v2-${{ github.ref }}
   cancel-in-progress: false
 
 env:
   CMAKE_BUILD_PARALLEL_LEVEL: '3'
+  # Bump this repository variable to retire verified bundles after toolchain updates.
+  NATIVE_CACHE_EPOCH: ${{ vars.BACHATA_RUNTIME_CACHE_EPOCH || '1' }}
   FAST_FDROID_BUILD: '0'
 
 jobs:
@@ -34,12 +59,85 @@ jobs:
       BACHATA_INSIDE_DEBIAN_CONTAINER: '1'
     steps:
       - name: Bootstrap checkout tools
-        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates nodejs
       - uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: false
           persist-credentials: false
+      - name: Compute native input identity (before downloading submodules)
+        id: native_inputs
+        env:
+          FORCE_NATIVE: ${{ inputs.force_native_rebuild || false }}
+          ANDROID_ONLY: ${{ inputs.android_only || false }}
+        run: |
+          mkdir -p lab-results
+          if [[ "$FORCE_NATIVE" == true && "$ANDROID_ONLY" == true ]]; then
+            echo '::error::Choose either android_only or force_native_rebuild, not both.'
+            exit 1
+          fi
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # Tree IDs cover tracked paths, modes and pinned submodule revisions, not generated files.
+          git ls-tree HEAD -- .gitmodules CMakeLists.txt CMakePresets.json CMakeLinuxPresets.json CMakeSettings.json \
+            src externals cmake runtime scripts tests dist LICENSE LICENSES \
+            android/BachataS4/core/runtime/src/main/cpp \
+            android/BachataS4/core/runtime/src/main/jniLibs \
+            android/BachataS4/app/src/main/assets/runtime \
+            android/BachataS4/app/src/playstore/assets/runtime > lab-results/native-inputs.txt
+          printf 'schema=2\nimage=debian:trixie\nfast=%s\nepoch=%s\n' "$FAST_FDROID_BUILD" "$NATIVE_CACHE_EPOCH" >> lab-results/native-inputs.txt
+          # Distribution family/architecture are part of the cache contract. Full package versions
+          # are recorded when a runtime is produced, and the epoch controls intentional refreshes.
+          dpkg --print-architecture >> lab-results/native-inputs.txt
+          grep -E '^(ID|VERSION_ID|VERSION_CODENAME)=' /etc/os-release >> lab-results/native-inputs.txt
+          key=$(sha256sum lab-results/native-inputs.txt | cut -d' ' -f1)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "force=$FORCE_NATIVE" >> "$GITHUB_OUTPUT"
+          echo "android_only=$ANDROID_ONLY" >> "$GITHUB_OUTPUT"
+          echo "Native input key: $key"
+      - name: Restore verified native runtime before toolchain setup
+        id: fast_cache
+        if: steps.native_inputs.outputs.force != 'true'
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            lab-runtime.tar.gz
+            lab-runtime.sha256
+            lab-runtime-provenance.txt
+          key: bachata-fast-runtime-v2-${{ steps.native_inputs.outputs.key }}
+      - name: Verify cached runtime or fall back to native compilation
+        id: fast_verify
+        env:
+          CACHE_HIT: ${{ steps.fast_cache.outputs.cache-hit }}
+          INPUT_KEY: ${{ steps.native_inputs.outputs.key }}
+        run: |
+          if [[ "$CACHE_HIT" != true ]]; then
+            echo 'reuse=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if grep -Fxq "inputs=$INPUT_KEY" lab-runtime-provenance.txt &&
+             sha256sum -c lab-runtime.sha256 &&
+             tar -xzf lab-runtime.tar.gz &&
+             node runtime/tests/verify-runtime.mjs > lab-results/fast-runtime-verification.log 2>&1 &&
+             test -x runtime/build/fexcore-smoke-stage/bin/fexcore-smoke &&
+             test -x runtime/build/fexcore-smoke-stage/bin/fexcore-guest-harness; then
+            echo 'reuse=true' >> "$GITHUB_OUTPUT"
+            cp lab-runtime-provenance.txt lab-results/runtime-provenance.txt
+            echo 'Verified runtime cache hit: skipping native toolchain and compilation.'
+          else
+            echo '::warning::Cached runtime failed verification; rebuilding.'
+            rm -f lab-runtime.tar.gz lab-runtime.sha256 lab-runtime-provenance.txt
+            echo 'reuse=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Enforce Android-only mode
+        if: steps.native_inputs.outputs.android_only == 'true' && steps.fast_verify.outputs.reuse != 'true'
+        run: |
+          echo '::error::No verified runtime for these exact inputs. Run the normal workflow once to seed the cache.'
+          exit 1
+      - name: Fetch native submodules on cache miss
+        if: steps.fast_verify.outputs.reuse != 'true'
+        run: git submodule update --init --recursive --jobs 4
       - name: Register this checkout and its submodules as safe inside the container
+        if: steps.fast_verify.outputs.reuse != 'true'
         run: |
           while IFS= read -r -d '' gitmeta; do
             git config --global --add safe.directory "$(dirname "$gitmeta")"
@@ -47,20 +145,36 @@ jobs:
           git rev-parse HEAD
           git submodule status --recursive >/dev/null
       - name: Install upstream Debian cross-build dependencies
+        if: steps.fast_verify.outputs.reuse != 'true'
         run: |
           mkdir -p lab-results
           bash runtime/scripts/install-debian-runtime-deps.sh 2>&1 | tee lab-results/debian-dependencies.log
           apt-get install -y --no-install-recommends ccache
-          ccache --set-config=max_size=8G
+          ccache --set-config=max_size=4G
           ccache --zero-stats
+          # Bound CMake/Ninja jobs using both available CPUs and container memory.
+          jobs=$(nproc)
+          mem=$(awk '/MemAvailable:/ {printf "%.0f\n", $2*1024}' /proc/meminfo)
+          if [[ -r /sys/fs/cgroup/memory.max ]]; then
+            limit=$(cat /sys/fs/cgroup/memory.max)
+            if [[ "$limit" =~ ^[0-9]+$ ]] && (( limit < mem )); then mem=$limit; fi
+          fi
+          by_mem=$((mem / 3221225472))
+          if (( jobs > by_mem )); then jobs=$by_mem; fi
+          if (( jobs > 4 )); then jobs=4; fi
+          if (( jobs < 1 )); then jobs=1; fi
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=$jobs" >> "$GITHUB_ENV"
+          echo "Native compile jobs=$jobs" | tee lab-results/parallelism.txt
           dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > lab-results/debian-versions.tsv
       - name: Check FEX libc startup hooks through the native bridge
+        if: steps.fast_verify.outputs.reuse != 'true'
         run: |
           g++ -std=c++23 -pthread -Isrc -DSHADPS4_ENABLE_FEX_GUEST_CPU \
             runtime/tests/fex-sanitizer-hooks.cpp src/core/guest_cpu/{hle_call_adapter,fex_hle_bridge}.cpp \
             -o /tmp/fex-sanitizer-hooks
           /tmp/fex-sanitizer-hooks
       - name: Fingerprint build environment
+        if: steps.fast_verify.outputs.reuse != 'true'
         id: fingerprint
         run: |
           echo "toolchain=$(sha256sum lab-results/debian-versions.tsv | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -68,35 +182,65 @@ jobs:
           git rev-parse HEAD > lab-results/source-commit.txt
       - uses: actions/cache/restore@v4
         id: cache
+        if: steps.fast_verify.outputs.reuse != 'true'
+        continue-on-error: true
         with:
           path: /tmp/bachata-ccache
           key: bachata-native-v1-${{ steps.fingerprint.outputs.toolchain }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             bachata-native-v1-${{ steps.fingerprint.outputs.toolchain }}-
+      - name: Bound restored native compiler cache
+        if: steps.fast_verify.outputs.reuse != 'true'
+        run: |
+          ccache --set-config=max_size=4G
+          ccache --zero-stats
       - uses: actions/cache/restore@v4
         continue-on-error: true
         id: runtime_bundle
+        if: steps.fast_verify.outputs.reuse != 'true' && steps.native_inputs.outputs.force != 'true' && env.NATIVE_CACHE_EPOCH == '1'
         with:
           path: lab-runtime.tar.gz
           key: bachata-runtime-v1-${{ steps.fingerprint.outputs.toolchain }}-${{ hashFiles('src/**', 'externals/**', 'runtime/**', 'CMakeLists.txt', 'cmake/**', '.gitmodules', 'lab-results/submodules.txt', 'android/BachataS4/core/runtime/**') }}
+      - name: Verify toolchain-keyed runtime cache
+        id: legacy_verify
+        if: steps.fast_verify.outputs.reuse != 'true'
+        env:
+          CACHE_HIT: ${{ steps.runtime_bundle.outputs.cache-hit }}
+        run: |
+          if [[ "$CACHE_HIT" != true ]]; then
+            echo 'reuse=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if tar -xzf lab-runtime.tar.gz &&
+             node runtime/tests/verify-runtime.mjs > lab-results/legacy-runtime-verification.log 2>&1 &&
+             test -x runtime/build/fexcore-smoke-stage/bin/fexcore-smoke &&
+             test -x runtime/build/fexcore-smoke-stage/bin/fexcore-guest-harness; then
+            echo 'reuse=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::Toolchain-keyed runtime cache failed verification; rebuilding.'
+            rm -f lab-runtime.tar.gz
+            echo 'reuse=false' >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/cache/restore@v4
         continue-on-error: true
         id: box64_host
-        if: steps.runtime_bundle.outputs.cache-hit != 'true'
+        if: steps.fast_verify.outputs.reuse != 'true' && steps.legacy_verify.outputs.reuse != 'true' && steps.native_inputs.outputs.force != 'true'
         with:
           path: runtime/build/box64-host-stage
           key: bachata-box64-host-v1-${{ steps.fingerprint.outputs.toolchain }}-${{ hashFiles('runtime/scripts/build-box64-host.sh', 'runtime/patches/box64-*.patch', 'runtime/locks/**', 'lab-results/submodules.txt') }}
       - name: Build the real ARM64 and x86 runtime
-        if: steps.runtime_bundle.outputs.cache-hit != 'true'
+        if: steps.fast_verify.outputs.reuse != 'true' && steps.legacy_verify.outputs.reuse != 'true'
         env:
           BACHATA_SKIP_BOX64_BUILD: ${{ steps.box64_host.outputs.cache-hit == 'true' && '1' || '0' }}
         run: bash runtime/scripts/build-runtime-debian.sh 2>&1 | tee lab-results/runtime-build.log
       - name: Validate runtime and preserve compiled outputs
-        if: steps.runtime_bundle.outputs.cache-hit != 'true'
+        if: steps.fast_verify.outputs.reuse != 'true' && steps.legacy_verify.outputs.reuse != 'true'
         run: |
           node runtime/tests/verify-runtime.mjs 2>&1 | tee lab-results/runtime-verification.log
           test -s android/BachataS4/app/src/main/assets/runtime/runtime.zip
           test -s android/BachataS4/app/src/main/assets/runtime/manifest.json
+          test -x runtime/build/fexcore-smoke-stage/bin/fexcore-smoke
+          test -x runtime/build/fexcore-smoke-stage/bin/fexcore-guest-harness
           tar -czf lab-runtime.tar.gz \
             android/BachataS4/app/src/main/assets/runtime/runtime.zip \
             android/BachataS4/app/src/main/assets/runtime/manifest.json \
@@ -104,37 +248,57 @@ jobs:
             runtime/build/fexcore-smoke-stage/bin/fexcore-smoke \
             runtime/build/fexcore-smoke-stage/bin/fexcore-guest-harness
           sha256sum lab-runtime.tar.gz > lab-results/runtime-sha256.txt
-      - name: Save verified runtime bundle
-        if: success() && steps.runtime_bundle.outputs.cache-hit != 'true' && steps.runtime_bundle.outputs.cache-primary-key != ''
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: lab-runtime.tar.gz
-          key: ${{ steps.runtime_bundle.outputs.cache-primary-key }}
       - name: Save Box64 host stage
-        if: success() && steps.runtime_bundle.outputs.cache-hit != 'true' && steps.box64_host.outputs.cache-hit != 'true' && steps.box64_host.outputs.cache-primary-key != ''
+        if: success() && steps.fast_verify.outputs.reuse != 'true' && steps.legacy_verify.outputs.reuse != 'true' && steps.box64_host.outputs.cache-hit != 'true' && steps.box64_host.outputs.cache-primary-key != ''
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: runtime/build/box64-host-stage
           key: ${{ steps.box64_host.outputs.cache-primary-key }}
+      - name: Record runtime provenance and seed exact-input cache
+        if: steps.fast_verify.outputs.reuse != 'true'
+        env:
+          INPUT_KEY: ${{ steps.native_inputs.outputs.key }}
+          TOOLCHAIN_KEY: ${{ steps.fingerprint.outputs.toolchain }}
+          LEGACY_REUSED: ${{ steps.legacy_verify.outputs.reuse }}
+        run: |
+          sha256sum lab-runtime.tar.gz > lab-runtime.sha256
+          producer="$GITHUB_SHA"
+          if [[ "$LEGACY_REUSED" == true ]]; then producer=legacy-cache; fi
+          printf 'inputs=%s\ntoolchain=%s\nproducer=%s\n' "$INPUT_KEY" "$TOOLCHAIN_KEY" "$producer" > lab-runtime-provenance.txt
+          cp lab-runtime-provenance.txt lab-results/runtime-provenance.txt
+      - name: Save verified exact-input runtime bundle
+        if: success() && steps.fast_verify.outputs.reuse != 'true' && steps.native_inputs.outputs.force != 'true' && steps.fast_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            lab-runtime.tar.gz
+            lab-runtime.sha256
+            lab-runtime-provenance.txt
+          key: bachata-fast-runtime-v2-${{ steps.native_inputs.outputs.key }}
       - name: Record compiler cache statistics
         if: always()
         run: |
           mkdir -p lab-results
           if command -v ccache >/dev/null; then ccache --show-stats | tee lab-results/ccache.txt; fi
       - name: Save completed compilation units, including after a failure
-        if: always() && steps.cache.outcome == 'success'
+        if: always() && steps.fast_verify.outputs.reuse != 'true' && steps.cache.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: /tmp/bachata-ccache
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Record selected runtime checksum
+        run: sha256sum lab-runtime.tar.gz | tee lab-results/runtime-sha256.txt
       - name: Upload native runtime for APK packaging
         uses: actions/upload-artifact@v4
         with:
           name: bachata-runtime
-          path: lab-runtime.tar.gz
+          path: |
+            lab-runtime.tar.gz
+            lab-runtime.sha256
+            lab-runtime-provenance.txt
           if-no-files-found: error
           retention-days: 14
       - name: Keep build diagnostics on success or failure
@@ -150,6 +314,9 @@ jobs:
     needs: runtime
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      CCACHE_DIR: /tmp/bachata-android-ccache
+      CCACHE_COMPILERCHECK: content
     defaults:
       run:
         shell: bash
@@ -162,7 +329,9 @@ jobs:
         with:
           name: bachata-runtime
       - name: Restore verified runtime
-        run: tar -xzf lab-runtime.tar.gz
+        run: |
+          sha256sum -c lab-runtime.sha256
+          tar -xzf lab-runtime.tar.gz
       - name: Vendor locked Android native sources
         run: |
           mkdir -p lab-results
@@ -254,15 +423,41 @@ jobs:
             /usr/local/lib/android/sdk/platforms/android-37.0
             /usr/local/lib/android/sdk/build-tools/36.0.0
           key: bachata-sdk-linux-api37.0-ndk29.0.14206865-cmake3.31.5-v2
+      - name: Configure Android NDK compiler cache
+        id: android_ccache_setup
+        continue-on-error: true
+        run: |
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y ccache
+          fi
+          ccache --set-config=max_size=1G
+          ccache --zero-stats
+          echo 'CMAKE_C_COMPILER_LAUNCHER=ccache' >> "$GITHUB_ENV"
+          echo 'CMAKE_CXX_COMPILER_LAUNCHER=ccache' >> "$GITHUB_ENV"
+      - name: Restore Android NDK compilation units
+        id: android_ccache
+        if: steps.android_ccache_setup.outcome == 'success'
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: /tmp/bachata-android-ccache
+          key: bachata-android-ccache-v1-ndk29.0.14206865-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            bachata-android-ccache-v1-ndk29.0.14206865-
+      - name: Bound restored Android compiler cache
+        if: steps.android_ccache_setup.outcome == 'success'
+        run: |
+          ccache --set-config=max_size=1G
+          ccache --zero-stats
       - name: Verify Gradle and dependency metadata before native compilation
         run: |
           cd android/BachataS4
           bash gradlew --version 2>&1 | tee ../../lab-results/gradle-version.log
-          bash gradlew --build-cache :app:checkFdroidDebugAarMetadata -PVERSION_NAME=0.1.8-lab.3 -PVERSION_CODE=26081402 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle-preflight.log
+          bash gradlew --build-cache --max-workers=2 :app:checkFdroidDebugAarMetadata -PVERSION_NAME=0.1.8-lab.3 -PVERSION_CODE=26081402 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle-preflight.log
       - name: Build F-Droid debug APK
         run: |
           cd android/BachataS4
-          bash gradlew --build-cache :feature:library:testDebugUnitTest --tests "*GameFileArchiveTest" :app:assembleFdroidDebug -PVERSION_NAME=0.1.8-lab.3 -PVERSION_CODE=26081402 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle.log
+          bash gradlew --build-cache --max-workers=2 :feature:library:testDebugUnitTest --tests "*GameFileArchiveTest" :app:assembleFdroidDebug -PVERSION_NAME=0.1.8-lab.3 -PVERSION_CODE=26081402 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle.log
       - name: Verify the exact APK contains its real runtime
         run: |
           apk=android/BachataS4/app/build/outputs/apk/fdroid/debug/app-fdroid-debug.apk
@@ -281,7 +476,7 @@ jobs:
       - name: Build device instrumentation APK
         run: |
           cd android/BachataS4
-          bash gradlew --build-cache :app:assembleFdroidDebugAndroidTest -PVERSION_NAME=0.1.8-lab.3 -PVERSION_CODE=26081402 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle-device-tests.log
+          bash gradlew --build-cache --max-workers=2 :app:assembleFdroidDebugAndroidTest -PVERSION_NAME=0.1.8-lab.3 -PVERSION_CODE=26081402 -PLAB_SIDE_BY_SIDE=true 2>&1 | tee ../../lab-results/gradle-device-tests.log
       - name: Upload device instrumentation APK separately
         uses: actions/upload-artifact@v4
         with:
@@ -289,6 +484,18 @@ jobs:
           path: android/BachataS4/app/build/outputs/apk/androidTest/fdroid/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+      - name: Record Android compiler cache statistics
+        if: always()
+        run: |
+          mkdir -p lab-results
+          if command -v ccache >/dev/null; then ccache --show-stats | tee lab-results/android-ccache.txt; fi
+      - name: Save Android NDK compilation units
+        if: always() && steps.android_ccache.outcome == 'success'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: /tmp/bachata-android-ccache
+          key: ${{ steps.android_ccache.outputs.cache-primary-key }}
       - name: Keep Android build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -316,7 +523,9 @@ jobs:
         with:
           name: bachata-runtime
       - name: Extract compiled probes
-        run: tar -xzf lab-runtime.tar.gz runtime/build/fexcore-smoke-stage/bin
+        run: |
+          sha256sum -c lab-runtime.sha256
+          tar -xzf lab-runtime.tar.gz runtime/build/fexcore-smoke-stage/bin
       - name: Execute and validate guest CPU probes
         run: python3 runtime/lab/run_probes.py runtime/build/fexcore-smoke-stage/bin lab-probe-report.json
       - name: Preserve native ARM64 test report

@@ -112,7 +112,7 @@ cmake -S "${FEX_SOURCE}" -B "${BUILD_DIR}" -G Ninja \
 # rebuild after configuration so an older external-source timestamp cannot leave
 # a stale ARM64 probe in the runtime package.
 ninja -C "${BUILD_DIR}" -t clean fexcore-guest-harness
-cmake --build "${BUILD_DIR}" --target fexcore-smoke fexcore-guest-harness --parallel
+cmake --build "${BUILD_DIR}" --target fexcore-smoke fexcore-guest-harness --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-3}"
 rm -rf "${STAGE_DIR}"
 mkdir -p "${STAGE_DIR}"
 cmake --install "${BUILD_DIR}" --prefix "${STAGE_DIR}"
