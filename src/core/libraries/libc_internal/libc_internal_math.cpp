@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cmath>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/libraries/error_codes.h"
@@ -114,6 +115,25 @@ float PS4_SYSV_ABI internal_log10f(float x) {
     return log10f(x);
 }
 
+double PS4_SYSV_ABI internal_sqrt(double x) { return std::sqrt(x); }
+float PS4_SYSV_ABI internal_sqrtf(float x) { return std::sqrt(x); }
+double PS4_SYSV_ABI internal_floor(double x) { return std::floor(x); }
+float PS4_SYSV_ABI internal_floorf(float x) { return std::floor(x); }
+double PS4_SYSV_ABI internal_ceil(double x) { return std::ceil(x); }
+float PS4_SYSV_ABI internal_ceilf(float x) { return std::ceil(x); }
+double PS4_SYSV_ABI internal_round(double x) { return std::round(x); }
+float PS4_SYSV_ABI internal_roundf(float x) { return std::round(x); }
+double PS4_SYSV_ABI internal_fabs(double x) { return std::fabs(x); }
+float PS4_SYSV_ABI internal_fabsf(float x) { return std::fabs(x); }
+double PS4_SYSV_ABI internal_fmod(double x, double y) { return std::fmod(x, y); }
+float PS4_SYSV_ABI internal_fmodf(float x, float y) { return std::fmod(x, y); }
+double PS4_SYSV_ABI internal_trunc(double x) { return std::trunc(x); }
+float PS4_SYSV_ABI internal_truncf(float x) { return std::trunc(x); }
+double PS4_SYSV_ABI internal_log2(double x) { return std::log2(x); }
+float PS4_SYSV_ABI internal_log2f(float x) { return std::log2(x); }
+double PS4_SYSV_ABI internal_hypot(double x, double y) { return std::hypot(x, y); }
+float PS4_SYSV_ABI internal_hypotf(float x, float y) { return std::hypot(x, y); }
+
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 float PS4_SYSV_ABI fex_libc_fsin(float arg, u32 m, s32 n) {
     ASSERT(n == 0);
@@ -121,6 +141,24 @@ float PS4_SYSV_ABI fex_libc_fsin(float arg, u32 m, s32 n) {
 }
 
 void RegisterFexLibcMathAliases(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("MXRNWnosNlM", "libc", 1, "libc", internal_sqrt);
+    LIB_FUNCTION("Q+xU11-h0xQ", "libc", 1, "libc", internal_sqrtf);
+    LIB_FUNCTION("mpcTgMzhUY8", "libc", 1, "libc", internal_floor);
+    LIB_FUNCTION("mKhVDmYciWA", "libc", 1, "libc", internal_floorf);
+    LIB_FUNCTION("gacfOmO8hNs", "libc", 1, "libc", internal_ceil);
+    LIB_FUNCTION("GAUuLKGhsCw", "libc", 1, "libc", internal_ceilf);
+    LIB_FUNCTION("nlaojL9hDtA", "libc", 1, "libc", internal_round);
+    LIB_FUNCTION("DDHG1a6+3q0", "libc", 1, "libc", internal_roundf);
+    LIB_FUNCTION("388LcMWHRCA", "libc", 1, "libc", internal_fabs);
+    LIB_FUNCTION("fmT2cjPoWBs", "libc", 1, "libc", internal_fabsf);
+    LIB_FUNCTION("pKwslsMUmSk", "libc", 1, "libc", internal_fmod);
+    LIB_FUNCTION("88Vv-AzHVj8", "libc", 1, "libc", internal_fmodf);
+    LIB_FUNCTION("a4gLGspPEDM", "libc", 1, "libc", internal_trunc);
+    LIB_FUNCTION("Vo8rvWtZw3g", "libc", 1, "libc", internal_truncf);
+    LIB_FUNCTION("Y5DhuDKGlnQ", "libc", 1, "libc", internal_log2);
+    LIB_FUNCTION("hsi9drzHR2k", "libc", 1, "libc", internal_log2f);
+    LIB_FUNCTION("YFoOw5GkkK0", "libc", 1, "libc", internal_hypot);
+    LIB_FUNCTION("iz2shAGFIxc", "libc", 1, "libc", internal_hypotf);
     LIB_FUNCTION("ZtjspkJQ+vw", "libc", 1, "libc", fex_libc_fsin);
     LIB_FUNCTION("ZE6RNL+eLbk", "libc", 1, "libc", internal_tanf);
     LIB_FUNCTION("GZWjF-YIFFk", "libc", 1, "libc", internal_asinf);
@@ -130,6 +168,24 @@ void RegisterFexLibcMathAliases(Core::Loader::SymbolsResolver* sym) {
 #endif
 
 void RegisterlibSceLibcInternalMath(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("MXRNWnosNlM", "libSceLibcInternal", 1, "libSceLibcInternal", internal_sqrt);
+    LIB_FUNCTION("Q+xU11-h0xQ", "libSceLibcInternal", 1, "libSceLibcInternal", internal_sqrtf);
+    LIB_FUNCTION("mpcTgMzhUY8", "libSceLibcInternal", 1, "libSceLibcInternal", internal_floor);
+    LIB_FUNCTION("mKhVDmYciWA", "libSceLibcInternal", 1, "libSceLibcInternal", internal_floorf);
+    LIB_FUNCTION("gacfOmO8hNs", "libSceLibcInternal", 1, "libSceLibcInternal", internal_ceil);
+    LIB_FUNCTION("GAUuLKGhsCw", "libSceLibcInternal", 1, "libSceLibcInternal", internal_ceilf);
+    LIB_FUNCTION("nlaojL9hDtA", "libSceLibcInternal", 1, "libSceLibcInternal", internal_round);
+    LIB_FUNCTION("DDHG1a6+3q0", "libSceLibcInternal", 1, "libSceLibcInternal", internal_roundf);
+    LIB_FUNCTION("388LcMWHRCA", "libSceLibcInternal", 1, "libSceLibcInternal", internal_fabs);
+    LIB_FUNCTION("fmT2cjPoWBs", "libSceLibcInternal", 1, "libSceLibcInternal", internal_fabsf);
+    LIB_FUNCTION("pKwslsMUmSk", "libSceLibcInternal", 1, "libSceLibcInternal", internal_fmod);
+    LIB_FUNCTION("88Vv-AzHVj8", "libSceLibcInternal", 1, "libSceLibcInternal", internal_fmodf);
+    LIB_FUNCTION("a4gLGspPEDM", "libSceLibcInternal", 1, "libSceLibcInternal", internal_trunc);
+    LIB_FUNCTION("Vo8rvWtZw3g", "libSceLibcInternal", 1, "libSceLibcInternal", internal_truncf);
+    LIB_FUNCTION("Y5DhuDKGlnQ", "libSceLibcInternal", 1, "libSceLibcInternal", internal_log2);
+    LIB_FUNCTION("hsi9drzHR2k", "libSceLibcInternal", 1, "libSceLibcInternal", internal_log2f);
+    LIB_FUNCTION("YFoOw5GkkK0", "libSceLibcInternal", 1, "libSceLibcInternal", internal_hypot);
+    LIB_FUNCTION("iz2shAGFIxc", "libSceLibcInternal", 1, "libSceLibcInternal", internal_hypotf);
     LIB_FUNCTION("H8ya2H00jbI", "libSceLibcInternal", 1, "libSceLibcInternal", internal_sin);
     LIB_FUNCTION("Q4rRL34CEeE", "libSceLibcInternal", 1, "libSceLibcInternal", internal_sinf);
     LIB_FUNCTION("2WE3BTYVwKM", "libSceLibcInternal", 1, "libSceLibcInternal", internal_cos);
