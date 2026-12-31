@@ -543,7 +543,57 @@ s32 PS4_SYSV_ABI sceKernelSettimeofday(OrbisKernelTimeval* _tv, OrbisKernelTimez
     return ret;
 }
 
+// FreeBSD/Orbis LP64 rusage layout; never copy the host ABI structure directly.
+struct OrbisResourceUsage {
+    OrbisKernelTimeval user_time;
+    OrbisKernelTimeval system_time;
+    s64 counters[14];
+};
+static_assert(sizeof(OrbisResourceUsage) == 144);
+
+s32 PS4_SYSV_ABI posix_getrusage(s32 who, OrbisResourceUsage* usage) {
+    if (!usage) { SetPosixErrno(EFAULT); return -1; }
+    if (who != 0 && who != -1 && who != 1) {
+        SetPosixErrno(EINVAL);
+        return -1;
+    }
+#ifdef _WIN32
+    SetPosixErrno(ENOSYS);
+    return -1;
+#else
+    int native_who = RUSAGE_SELF;
+    if (who == -1) native_who = RUSAGE_CHILDREN;
+    if (who == 1) {
+#ifdef RUSAGE_THREAD
+        native_who = RUSAGE_THREAD;
+#else
+        SetPosixErrno(ENOSYS);
+        return -1;
+#endif
+    }
+    struct rusage native{};
+    if (::getrusage(native_who, &native) < 0) {
+        SetPosixErrno(errno);
+        return -1;
+    }
+    *usage = {
+        {native.ru_utime.tv_sec, native.ru_utime.tv_usec},
+        {native.ru_stime.tv_sec, native.ru_stime.tv_usec},
+        {native.ru_maxrss, native.ru_ixrss, native.ru_idrss, native.ru_isrss,
+         native.ru_minflt, native.ru_majflt, native.ru_nswap, native.ru_inblock,
+         native.ru_oublock, native.ru_msgsnd, native.ru_msgrcv, native.ru_nsignals,
+         native.ru_nvcsw, native.ru_nivcsw}
+    };
+#if defined(__APPLE__)
+    usage->counters[0] /= 1024;
+#endif
+    return 0;
+#endif
+}
+
 void RegisterTime(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("hHlZQUnlxSM", "libkernel", 1, "libkernel", posix_getrusage);
+    LIB_FUNCTION("hHlZQUnlxSM", "libScePosix", 1, "libkernel", posix_getrusage);
     clock = std::make_unique<Common::NativeClock>();
     initial_ptc = clock->GetUptime();
 
