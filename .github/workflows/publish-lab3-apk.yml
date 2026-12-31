@@ -1,0 +1,50 @@
+name: Publish verified Lab 3 APK
+
+on:
+  push:
+    branches: [android-baseline]
+    paths:
+      - '.github/workflows/publish-lab3-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: publish-lab3-apk
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify successful source run and retrieve exact APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          run=52898085885
+          expected_commit=0654dc8685ada43515844ba8e1a51bf9b5bb4afb
+          test "$(gh run view "$run" --json conclusion --jq .conclusion)" = success
+          test "$(gh run view "$run" --json headSha --jq .headSha)" = "$expected_commit"
+          gh run download "$run" --name Bachata-S4-Lab-0.1.8-3 --dir release-apk
+          cd release-apk
+          echo 'df37e42be253d124b982c5135e57fe67c8b3a06b0234d201f0acf5f35302087c  Bachata-S4-Lab-0.1.8-3.apk' | sha256sum -c -
+      - name: Publish standalone experimental APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=lab-0.1.8-3
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite assets."
+            exit 0
+          fi
+          gh release create "$tag" release-apk/Bachata-S4-Lab-0.1.8-3.apk \
+            --target 0654dc8685ada43515844ba8e1a51bf9b5bb4afb \
+            --title 'Bachata S4 Lab 3 (experimental Android build)' \
+            --prerelease --latest=false \
+            --notes 'Verified APK from Actions run 52898085885. Experimental side-by-side debug build with game file export; game compatibility is not guaranteed. Source is available at this release tag. SHA-256: df37e42be253d124b982c5135e57fe67c8b3a06b0234d201f0acf5f35302087c.'
