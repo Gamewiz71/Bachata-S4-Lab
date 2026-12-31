@@ -6,9 +6,13 @@
 #include <atomic>
 #include <array>
 #include <cerrno>
+#include <chrono>
+#include <thread>
+#include <string_view>
 #include <cstdio>
 #include <mutex>
 #include <iterator>
+#include <functional>
 
 namespace {
 constexpr uint32_t HleTraceLimit = 256;
@@ -28,6 +32,79 @@ void RecordRecentHle(uint64_t operation, std::uintptr_t rsp) {
     RecentHleNext = (RecentHleNext + 1) % RecentHleLimit;
     RecentHleSize = std::min(RecentHleSize + 1, RecentHleLimit);
 }
+
+// Fixed-size registry; no guest pointers are dereferenced by the watchdog.
+class HleWatchdog {
+    using Clock = std::chrono::steady_clock;
+    struct Slot {
+        bool active{};
+        bool reported{};
+        uint64_t operation{};
+        std::uintptr_t rsp{};
+        std::thread::id thread{};
+        Clock::time_point start{};
+        std::array<char, 128> name{};
+    };
+    std::mutex mutex;
+    std::array<Slot, 256> slots{};
+    std::jthread worker;
+public:
+    HleWatchdog() : worker([this](std::stop_token stop) {
+        while (!stop.stop_requested()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            const auto now = Clock::now();
+            for (std::size_t i = 0; i < slots.size(); ++i) {
+                Slot snapshot{};
+                {
+                    std::lock_guard lock{mutex};
+                    auto& slot = slots[i];
+                    if (!slot.active || slot.reported ||
+                        now - slot.start < std::chrono::seconds(5)) continue;
+                    slot.reported = true;
+                    snapshot = slot;
+                }
+                std::fprintf(stderr,
+                    "BACHATA_FEX_HLE_STALL thread=%zu operation=%llu name=%s rsp=%#llx elapsed_ms=%lld\n",
+                    std::hash<std::thread::id>{}(snapshot.thread),
+                    static_cast<unsigned long long>(snapshot.operation), snapshot.name.data(),
+                    static_cast<unsigned long long>(snapshot.rsp),
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now - snapshot.start).count()));
+            }
+        }
+    }) {}
+    std::size_t Enter(uint64_t operation, std::uintptr_t rsp, std::string_view name) {
+        std::lock_guard lock{mutex};
+        for (std::size_t i = 0; i < slots.size(); ++i) {
+            auto& slot = slots[i];
+            if (slot.active) continue;
+            slot = {};
+            slot.active = true;
+            slot.operation = operation;
+            slot.rsp = rsp;
+            slot.thread = std::this_thread::get_id();
+            slot.start = Clock::now();
+            std::copy_n(name.begin(), std::min(name.size(), slot.name.size() - 1),
+                        slot.name.begin());
+            return i;
+        }
+        return slots.size();
+    }
+    void Leave(std::size_t i) {
+        std::lock_guard lock{mutex};
+        if (i < slots.size()) slots[i].active = false;
+    }
+};
+class HleWatchScope {
+    HleWatchdog& watchdog;
+    std::size_t slot;
+public:
+    HleWatchScope(HleWatchdog& w, uint64_t operation, std::uintptr_t rsp, std::string_view name)
+        : watchdog(w), slot(w.Enter(operation, rsp, name)) {}
+    ~HleWatchScope() { watchdog.Leave(slot); }
+    HleWatchScope(const HleWatchScope&) = delete;
+    HleWatchScope& operator=(const HleWatchScope&) = delete;
+};
 
 thread_local Core::GuestCpu::HleCallFrame* ActiveHleCallFrame{};
 
@@ -104,7 +181,11 @@ Fex::EngineResult<bool> HleGuestBridge::Invoke(HleCallFrame& frame) {
     frame.revoke_host_range = RevokeHostRange;
     frame.host_range_context = this;
     const ActiveHleCallScope active_frame{frame};
-    const auto result = adapter->Invoke(frame);
+    static HleWatchdog watchdog;
+    const auto result = [&] {
+        HleWatchScope watch{watchdog, frame.operation, frame.rsp, adapter->Name()};
+        return adapter->Invoke(frame);
+    }();
     if (const auto* failure = std::get_if<HleCallFailure>(&result)) {
         if (trace) {
             std::fprintf(stderr,
