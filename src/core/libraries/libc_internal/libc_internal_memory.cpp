@@ -11,6 +11,10 @@
 
 namespace Libraries::LibcInternal {
 
+void* PS4_SYSV_ABI internal_memmove(void* dest, const void* src, size_t n) { return std::memmove(dest, src, n); }
+const void* PS4_SYSV_ABI internal_memchr(const void* src, int c, size_t n) { return std::memchr(src, c, n); }
+
+
 void* PS4_SYSV_ABI internal_memset(void* s, int c, size_t n) {
     return std::memset(s, c, n);
 }
@@ -67,6 +71,8 @@ size_t PS4_SYSV_ABI internal_sceLibcMspaceMallocUsableSize(void* pointer) {
 
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 void RegisterFexLibcMemoryAliases(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("+P6FRGH4LfA", "libc", 1, "libc", internal_memmove);
+    LIB_FUNCTION("8u8lPzUEq+U", "libc", 1, "libc", internal_memchr);
     LIB_FUNCTION("Q3VBxCXhUHs", "libc", 1, "libc", internal_memcpy);
     LIB_FUNCTION("8zTFvBIAIN8", "libc", 1, "libc", internal_memset);
     LIB_FUNCTION("DfivPArhucg", "libc", 1, "libc", internal_memcmp);
@@ -74,6 +80,8 @@ void RegisterFexLibcMemoryAliases(Core::Loader::SymbolsResolver* sym) {
 #endif
 
 void RegisterlibSceLibcInternalMemory(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("+P6FRGH4LfA", "libSceLibcInternal", 1, "libSceLibcInternal", internal_memmove);
+    LIB_FUNCTION("8u8lPzUEq+U", "libSceLibcInternal", 1, "libSceLibcInternal", internal_memchr);
 
     LIB_FUNCTION("NFLs+dRJGNg", "libSceLibcInternal", 1, "libSceLibcInternal", internal_memcpy_s);
     LIB_FUNCTION("Q3VBxCXhUHs", "libSceLibcInternal", 1, "libSceLibcInternal", internal_memcpy);
