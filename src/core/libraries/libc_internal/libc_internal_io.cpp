@@ -4,6 +4,8 @@
 #include <cstdarg>
 #include <cstdio>
 #include <map>
+#include <mutex>
+#include <cstring>
 
 #include <common/va_ctx.h>
 #include "common/alignment.h"
@@ -19,6 +21,35 @@
 #include "printf.h"
 
 namespace Libraries::LibcInternal {
+
+namespace {
+std::mutex stdout_mutex;
+
+bool WriteStdout(const char* buffer, size_t count) {
+    while (count != 0) {
+        const s64 written = Kernel::sceKernelWrite(1, buffer, count);
+        if (written <= 0 || static_cast<u64>(written) > count) {
+            return false;
+        }
+        buffer += written;
+        count -= written;
+    }
+    return true;
+}
+} // namespace
+
+s32 PS4_SYSV_ABI internal_putchar(s32 character) {
+    const auto byte = static_cast<unsigned char>(character);
+    const char data = static_cast<char>(byte);
+    std::lock_guard lock{stdout_mutex};
+    return WriteStdout(&data, 1) ? byte : EOF;
+}
+
+s32 PS4_SYSV_ABI internal_puts(const char* string) {
+    std::lock_guard lock{stdout_mutex};
+    return WriteStdout(string, std::strlen(string)) && WriteStdout("\n", 1) ? 0 : EOF;
+}
+
 
 s32 PS4_SYSV_ABI internal_snprintf(char* s, u64 n, VA_ARGS) {
     VA_CTX(ctx);
@@ -464,6 +495,8 @@ s32 PS4_SYSV_ABI internal_fclose(OrbisFILE* file) {
 }
 
 void RegisterlibSceLibcInternalIo(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("YQ0navp+YIc", "libSceLibcInternal", 1, "libSceLibcInternal", internal_puts);
+    LIB_FUNCTION("m5wN+SwZOR4", "libSceLibcInternal", 1, "libSceLibcInternal", internal_putchar);
     LIB_FUNCTION("eLdDw6l0-bU", "libSceLibcInternal", 1, "libSceLibcInternal", internal_snprintf);
     LIB_FUNCTION("MUjC4lbHrK4", "libSceLibcInternal", 1, "libSceLibcInternal", internal_fflush);
     LIB_FUNCTION("xGT4Mc55ViQ", "libSceLibcInternal", 1, "libSceLibcInternal", internal__Fofind);
@@ -480,6 +513,10 @@ void RegisterlibSceLibcInternalIo(Core::Loader::SymbolsResolver* sym) {
 }
 
 void ForceRegisterlibSceLibcInternalIo(Core::Loader::SymbolsResolver* sym) {
+#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
+    LIB_FUNCTION("YQ0navp+YIc", "libc", 1, "libc", internal_puts);
+    LIB_FUNCTION("m5wN+SwZOR4", "libc", 1, "libc", internal_putchar);
+#endif
     // Goal is to be minimally intrusive here to allow LLE for printf/stdout writes.
     LIB_FUNCTION("xeYO4u7uyJ0", "libSceLibcInternal", 1, "libSceLibcInternal", internal_fopen);
     LIB_FUNCTION("rQFVBXp-Cxg", "libSceLibcInternal", 1, "libSceLibcInternal", internal_fseek);

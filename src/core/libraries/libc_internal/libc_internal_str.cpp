@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cerrno>
 #include "core/libraries/kernel/kernel.h"
+#include "core/libraries/kernel/time.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/libraries/error_codes.h"
@@ -12,6 +13,43 @@
 #include "libc_internal_str.h"
 
 namespace Libraries::LibcInternal {
+
+char* PS4_SYSV_ABI internal_strtok_r(char* str, const char* delimiters, char** state) {
+    char* next = str ? str : *state;
+    if (!next) {
+        return nullptr;
+    }
+    next += std::strspn(next, delimiters);
+    if (*next == '\0') {
+        *state = next;
+        return nullptr;
+    }
+    char* end = next + std::strcspn(next, delimiters);
+    if (*end != '\0') {
+        *end++ = '\0';
+    }
+    *state = end;
+    return next;
+}
+
+char* PS4_SYSV_ABI internal_strtok(char* str, const char* delimiters) {
+    // FEX executes each guest thread on its associated native thread.
+    static thread_local char* state = nullptr;
+    return internal_strtok_r(str, delimiters, &state);
+}
+
+s64 PS4_SYSV_ABI internal_time(s64* out) {
+    Kernel::OrbisKernelTimespec ts{};
+    if (Kernel::posix_clock_gettime(Kernel::ORBIS_CLOCK_REALTIME, &ts) != 0) {
+        return -1;
+    }
+    const s64 seconds = ts.tv_sec;
+    if (out) {
+        *out = seconds;
+    }
+    return seconds;
+}
+
 
 // Case folding is explicitly ASCII/C-locale, not the host's locale.
 static unsigned char FoldAscii(unsigned char value) {
@@ -206,6 +244,9 @@ const char* PS4_SYSV_ABI internal_strchr(const char* str, int c) {
 }
 
 void RegisterlibSceLibcInternalStr(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("oVkZ8W8-Q8A", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strtok);
+    LIB_FUNCTION("enqPGLfmVNU", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strtok_r);
+    LIB_FUNCTION("wLlFkwG9UcQ", "libSceLibcInternal", 1, "libSceLibcInternal", internal_time);
     LIB_FUNCTION("SRI6S9B+-a4", "libSceLibcInternal", 1, "libSceLibcInternal", internal_atof);
     LIB_FUNCTION("AV6ipCNa4Rw", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strcasecmp);
     LIB_FUNCTION("pXvbDfchu6k", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strncasecmp);
@@ -254,6 +295,9 @@ void RegisterlibSceLibcInternalStr(Core::Loader::SymbolsResolver* sym) {
 
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 void RegisterFexLibcStrAliases(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("oVkZ8W8-Q8A", "libc", 1, "libc", internal_strtok);
+    LIB_FUNCTION("enqPGLfmVNU", "libc", 1, "libc", internal_strtok_r);
+    LIB_FUNCTION("wLlFkwG9UcQ", "libc", 1, "libc", internal_time);
     LIB_FUNCTION("SRI6S9B+-a4", "libc", 1, "libc", internal_atof);
     LIB_FUNCTION("AV6ipCNa4Rw", "libc", 1, "libc", internal_strcasecmp);
     LIB_FUNCTION("pXvbDfchu6k", "libc", 1, "libc", internal_strncasecmp);
