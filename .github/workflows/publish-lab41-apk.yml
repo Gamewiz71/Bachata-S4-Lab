@@ -1,0 +1,46 @@
+name: Publish verified Lab 4.1 APK
+on:
+  push:
+    branches: [android-baseline]
+    paths: ['.github/workflows/publish-lab41-apk.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-lab41-apk
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify and retrieve existing successful build
+        shell: bash
+        run: |
+          set -euo pipefail
+          run=52969384785
+          expected_commit=9f6cda60a6f9af5cf7811b5bc3bc6dd42d6f4dcf
+          test "$(gh run view "$run" --json conclusion --jq .conclusion)" = success
+          test "$(gh run view "$run" --json headSha --jq .headSha)" = "$expected_commit"
+          gh run download "$run" --name Bachata-S4-Lab-0.1.8-4 --dir release-apk
+          cd release-apk
+          echo '021703cc07f829d5de8f5ea628ce8d2928cedcb1e547335bf4c4c9b0e8e2f71d  Bachata-S4-Lab-0.1.8-4.apk' | sha256sum -c -
+          mv Bachata-S4-Lab-0.1.8-4.apk Bachata-S4-Lab-0.1.8-4.1.apk
+      - name: Publish standalone compatibility APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=lab-0.1.8-4.1
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite assets."
+            exit 0
+          fi
+          gh release create "$tag" release-apk/Bachata-S4-Lab-0.1.8-4.1.apk \
+            --target 9f6cda60a6f9af5cf7811b5bc3bc6dd42d6f4dcf \
+            --title 'Bachata S4 Lab 4.1 (compatibility diagnostic)' \
+            --prerelease --latest=false \
+            --notes 'Verified APK from Actions run 52969384785. Libc, RTC, PNG, FIOS and NGS2 compatibility updates. Internal app version remains Lab 4; signing and package ID unchanged. Device validation pending. SHA-256: 021703cc07f829d5de8f5ea628ce8d2928cedcb1e547335bf4c4c9b0e8e2f71d.'
