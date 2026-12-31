@@ -141,6 +141,28 @@ float PS4_SYSV_ABI fex_libc_fsin(float arg, u32 m, s32 n) {
 }
 
 void RegisterFexLibcMathAliases(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("H8ya2H00jbI", "libc", 1, "libc", internal_sin);
+    LIB_FUNCTION("Q4rRL34CEeE", "libc", 1, "libc", internal_sinf);
+    LIB_FUNCTION("2WE3BTYVwKM", "libc", 1, "libc", internal_cos);
+    LIB_FUNCTION("-P6FNMzk2Kc", "libc", 1, "libc", internal_cosf);
+    LIB_FUNCTION("jMB7EFyu30Y", "libc", 1, "libc", internal_sincos);
+    LIB_FUNCTION("pztV4AF18iI", "libc", 1, "libc", internal_sincosf);
+    LIB_FUNCTION("T7uyNqP7vQA", "libc", 1, "libc", internal_tan);
+    LIB_FUNCTION("7Ly52zaL44Q", "libc", 1, "libc", internal_asin);
+    LIB_FUNCTION("JBcgYuW8lPU", "libc", 1, "libc", internal_acos);
+    LIB_FUNCTION("OXmauLdQ8kY", "libc", 1, "libc", internal_atan);
+    LIB_FUNCTION("weDug8QD-lE", "libc", 1, "libc", internal_atanf);
+    LIB_FUNCTION("HUbZmOnT-Dg", "libc", 1, "libc", internal_atan2);
+    LIB_FUNCTION("NVadfnzQhHQ", "libc", 1, "libc", internal_exp);
+    LIB_FUNCTION("8zsu04XNsZ4", "libc", 1, "libc", internal_expf);
+    LIB_FUNCTION("dnaeGXbjP6E", "libc", 1, "libc", internal_exp2);
+    LIB_FUNCTION("wuAQt-j+p4o", "libc", 1, "libc", internal_exp2f);
+    LIB_FUNCTION("9LCjpWyQ5Zc", "libc", 1, "libc", internal_pow);
+    LIB_FUNCTION("1D0H2KNjshE", "libc", 1, "libc", internal_powf);
+    LIB_FUNCTION("rtV7-jWC6Yg", "libc", 1, "libc", internal_log);
+    LIB_FUNCTION("RQXLbdT2lc4", "libc", 1, "libc", internal_logf);
+    LIB_FUNCTION("WuMbPBKN1TU", "libc", 1, "libc", internal_log10);
+    LIB_FUNCTION("lhpd6Wk6ccs", "libc", 1, "libc", internal_log10f);
     LIB_FUNCTION("MXRNWnosNlM", "libc", 1, "libc", internal_sqrt);
     LIB_FUNCTION("Q+xU11-h0xQ", "libc", 1, "libc", internal_sqrtf);
     LIB_FUNCTION("mpcTgMzhUY8", "libc", 1, "libc", internal_floor);

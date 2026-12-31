@@ -11,6 +11,43 @@
 
 namespace Libraries::LibcInternal {
 
+s32 PS4_SYSV_ABI internal_bcmp(const void* lhs, const void* rhs, size_t count) {
+    return std::memcmp(lhs, rhs, count) != 0;
+}
+
+// PS4 libc uses 16-bit wide characters (as in internal_wcslen).
+// Do not use host wchar_t, which is 32 bits on Linux/Android.
+s32 PS4_SYSV_ABI internal_wmemcmp(const u16* lhs, const u16* rhs, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        if (lhs[i] != rhs[i]) {
+            return lhs[i] < rhs[i] ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+u16* PS4_SYSV_ABI internal_wmemcpy(u16* dest, const u16* src, size_t count) {
+    if (count != 0) {
+        std::memcpy(dest, src, count * sizeof(u16));
+    }
+    return dest;
+}
+
+u16* PS4_SYSV_ABI internal_wmemmove(u16* dest, const u16* src, size_t count) {
+    if (count != 0) {
+        std::memmove(dest, src, count * sizeof(u16));
+    }
+    return dest;
+}
+
+u16* PS4_SYSV_ABI internal_wmemset(u16* dest, u16 value, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        dest[i] = value;
+    }
+    return dest;
+}
+
+
 void* PS4_SYSV_ABI internal_memmove(void* dest, const void* src, size_t n) { return std::memmove(dest, src, n); }
 const void* PS4_SYSV_ABI internal_memchr(const void* src, int c, size_t n) { return std::memchr(src, c, n); }
 
@@ -71,6 +108,11 @@ size_t PS4_SYSV_ABI internal_sceLibcMspaceMallocUsableSize(void* pointer) {
 
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 void RegisterFexLibcMemoryAliases(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("5TjaJwkLWxE", "libc", 1, "libc", internal_bcmp);
+    LIB_FUNCTION("QJ5xVfKkni0", "libc", 1, "libc", internal_wmemcmp);
+    LIB_FUNCTION("fL3O02ypZFE", "libc", 1, "libc", internal_wmemcpy);
+    LIB_FUNCTION("Noj9PsJrsa8", "libc", 1, "libc", internal_wmemmove);
+    LIB_FUNCTION("Al8MZJh-4hM", "libc", 1, "libc", internal_wmemset);
     LIB_FUNCTION("+P6FRGH4LfA", "libc", 1, "libc", internal_memmove);
     LIB_FUNCTION("8u8lPzUEq+U", "libc", 1, "libc", internal_memchr);
     LIB_FUNCTION("Q3VBxCXhUHs", "libc", 1, "libc", internal_memcpy);
@@ -80,6 +122,11 @@ void RegisterFexLibcMemoryAliases(Core::Loader::SymbolsResolver* sym) {
 #endif
 
 void RegisterlibSceLibcInternalMemory(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("5TjaJwkLWxE", "libSceLibcInternal", 1, "libSceLibcInternal", internal_bcmp);
+    LIB_FUNCTION("QJ5xVfKkni0", "libSceLibcInternal", 1, "libSceLibcInternal", internal_wmemcmp);
+    LIB_FUNCTION("fL3O02ypZFE", "libSceLibcInternal", 1, "libSceLibcInternal", internal_wmemcpy);
+    LIB_FUNCTION("Noj9PsJrsa8", "libSceLibcInternal", 1, "libSceLibcInternal", internal_wmemmove);
+    LIB_FUNCTION("Al8MZJh-4hM", "libSceLibcInternal", 1, "libSceLibcInternal", internal_wmemset);
     LIB_FUNCTION("+P6FRGH4LfA", "libSceLibcInternal", 1, "libSceLibcInternal", internal_memmove);
     LIB_FUNCTION("8u8lPzUEq+U", "libSceLibcInternal", 1, "libSceLibcInternal", internal_memchr);
 

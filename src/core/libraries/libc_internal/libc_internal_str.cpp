@@ -13,6 +13,33 @@
 
 namespace Libraries::LibcInternal {
 
+// Case folding is explicitly ASCII/C-locale, not the host's locale.
+static unsigned char FoldAscii(unsigned char value) {
+    return value >= 'A' && value <= 'Z' ? value + ('a' - 'A') : value;
+}
+
+s32 PS4_SYSV_ABI internal_strcasecmp(const char* lhs, const char* rhs) {
+    for (;; ++lhs, ++rhs) {
+        const auto a = FoldAscii(*lhs);
+        const auto b = FoldAscii(*rhs);
+        if (a != b || a == 0) {
+            return static_cast<s32>(a) - static_cast<s32>(b);
+        }
+    }
+}
+
+s32 PS4_SYSV_ABI internal_strncasecmp(const char* lhs, const char* rhs, size_t n) {
+    for (; n != 0; --n, ++lhs, ++rhs) {
+        const auto a = FoldAscii(*lhs);
+        const auto b = FoldAscii(*rhs);
+        if (a != b || a == 0) {
+            return static_cast<s32>(a) - static_cast<s32>(b);
+        }
+    }
+    return 0;
+}
+
+
 s64 PS4_SYSV_ABI internal_strtol(const char* src, char** end, int base) {
     if (base != 0 && (base < 2 || base > 36)) { Kernel::SetPosixErrno(EINVAL); return 0; }
     const int saved_errno = errno;
@@ -65,6 +92,10 @@ double PS4_SYSV_ABI internal_strtod(const char* src, char** end) {
     errno = saved_errno;
     if (conversion_error) Kernel::SetPosixErrno(conversion_error);
     return value;
+}
+
+double PS4_SYSV_ABI internal_atof(const char* src) {
+    return internal_strtod(src, nullptr);
 }
 
 float PS4_SYSV_ABI internal_strtof(const char* src, char** end) {
@@ -175,6 +206,9 @@ const char* PS4_SYSV_ABI internal_strchr(const char* str, int c) {
 }
 
 void RegisterlibSceLibcInternalStr(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("SRI6S9B+-a4", "libSceLibcInternal", 1, "libSceLibcInternal", internal_atof);
+    LIB_FUNCTION("AV6ipCNa4Rw", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strcasecmp);
+    LIB_FUNCTION("pXvbDfchu6k", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strncasecmp);
     LIB_FUNCTION("mXlxhmLNMPg", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strtol);
     LIB_FUNCTION("QxmSHBCuKTk", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strtoul);
     LIB_FUNCTION("VOBg+iNwB-4", "libSceLibcInternal", 1, "libSceLibcInternal", internal_strtoll);
@@ -220,6 +254,12 @@ void RegisterlibSceLibcInternalStr(Core::Loader::SymbolsResolver* sym) {
 
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 void RegisterFexLibcStrAliases(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("SRI6S9B+-a4", "libc", 1, "libc", internal_atof);
+    LIB_FUNCTION("AV6ipCNa4Rw", "libc", 1, "libc", internal_strcasecmp);
+    LIB_FUNCTION("pXvbDfchu6k", "libc", 1, "libc", internal_strncasecmp);
+    LIB_FUNCTION("aesyjrHVWy4", "libc", 1, "libc", internal_strncmp);
+    LIB_FUNCTION("6sJWiWSRuqk", "libc", 1, "libc", internal_strncpy);
+    LIB_FUNCTION("ob5xAW4ln-0", "libc", 1, "libc", internal_strchr);
     LIB_FUNCTION("mXlxhmLNMPg", "libc", 1, "libc", internal_strtol);
     LIB_FUNCTION("QxmSHBCuKTk", "libc", 1, "libc", internal_strtoul);
     LIB_FUNCTION("VOBg+iNwB-4", "libc", 1, "libc", internal_strtoll);
