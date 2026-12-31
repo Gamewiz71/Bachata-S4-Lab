@@ -10,6 +10,7 @@
 #include <thread>
 #include <string_view>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <iterator>
 #include <functional>
@@ -180,6 +181,21 @@ Fex::EngineResult<bool> HleGuestBridge::Invoke(HleCallFrame& frame) {
     frame.publish_host_range = PublishHostRange;
     frame.revoke_host_range = RevokeHostRange;
     frame.host_range_context = this;
+    // The veneer preserves the SysV return address at the guest stack top.
+    // Read it only through the bridge's range validator, never blindly.
+    uint64_t guest_return_pc{};
+    const bool guest_pc_valid = frame.rsp != 0 &&
+        frame.rsp <= UINTPTR_MAX - sizeof(guest_return_pc) &&
+        ValidateRange(this, frame.rsp, sizeof(guest_return_pc), false);
+    if (guest_pc_valid) {
+        std::memcpy(&guest_return_pc, reinterpret_cast<const void*>(frame.rsp),
+                    sizeof(guest_return_pc));
+    }
+    if (trace) {
+        std::fprintf(stderr, "BACHATA_FEX_GUEST_CALL operation=%llu return_pc=%#llx valid=%d\n",
+                     static_cast<unsigned long long>(frame.operation),
+                     static_cast<unsigned long long>(guest_return_pc), int(guest_pc_valid));
+    }
     const ActiveHleCallScope active_frame{frame};
     static HleWatchdog watchdog;
     const auto result = [&] {
@@ -202,6 +218,9 @@ Fex::EngineResult<bool> HleGuestBridge::Invoke(HleCallFrame& frame) {
                          static_cast<int>(adapter->Name().size()), adapter->Name().data(),
                          static_cast<unsigned long long>(frame.rsp), failure->error);
         }
+        std::fprintf(stderr, "BACHATA_FEX_GUEST_FAILURE operation=%llu return_pc=%#llx valid=%d\n",
+                     static_cast<unsigned long long>(frame.operation),
+                     static_cast<unsigned long long>(guest_return_pc), int(guest_pc_valid));
         // Dump only on failure, preserving the failing thread's chronological history.
         for (std::size_t i = 0; i < RecentHleSize; ++i) {
             const auto& call = RecentHleCalls[
