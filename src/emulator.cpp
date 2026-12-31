@@ -36,6 +36,7 @@
 #include "core/libraries/libs.h"
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 #include "core/libraries/rtc/rtc.h"
+#include "core/libraries/libpng/pngenc.h"
 #endif
 #include "core/libraries/np/np_trophy.h"
 #include "core/libraries/save_data/save_backup.h"
@@ -512,6 +513,16 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
         if (!title_rtc && !rtc_ec) {
             Libraries::Rtc::RegisterFexEarlyClockImports(&linker->GetHLESymbols());
             LOG_INFO(Loader, "FEX: registered early RTC clock imports (no system RTC module)");
+        }
+    }
+    std::error_code png_ec;
+    const bool shared_png = std::filesystem::exists(sys_modules / "libScePngEnc.sprx", png_ec);
+    if (!shared_png && !png_ec) {
+        const bool title_png =
+            std::filesystem::exists(sys_modules / id / "libScePngEnc.sprx", png_ec);
+        if (!title_png && !png_ec) {
+            Libraries::PngEnc::RegisterLib(&linker->GetHLESymbols());
+            LOG_INFO(Loader, "FEX: registered early PNG encoder imports (no system PNG module)");
         }
     }
 #endif

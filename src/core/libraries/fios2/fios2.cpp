@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <limits>
 #include <string>
 #include <unordered_map>
 // SPDX-License-Identifier: GPL-2.0-or-later
@@ -31,6 +32,35 @@ namespace {
 std::mutex g_op_mutex;
 std::unordered_map<s32, s64> g_op_actual_counts;
 s32 g_next_op_handle = 1;
+
+// Normal HLE file handles are guest kernel descriptors. Passthrough wrappers
+// need a distinct identity so deallocating one never closes the borrowed fd.
+constexpr s32 PassthruBase = 0x40000000;
+std::mutex g_fh_mutex;
+std::unordered_map<s32, s32> g_passthru_fds;
+s32 g_next_passthru = PassthruBase;
+
+s32 ResolveFiosFd(s32 handle) {
+    if (handle < PassthruBase) {
+        return handle;
+    }
+    std::lock_guard lock{g_fh_mutex};
+    const auto it = g_passthru_fds.find(handle);
+    return it != g_passthru_fds.end() ? it->second : -1;
+}
+
+s32 CloseFiosHandle(s32 handle) {
+    s32 fd = handle;
+    if (handle >= PassthruBase) {
+        std::lock_guard lock{g_fh_mutex};
+        const auto it = g_passthru_fds.find(handle);
+        if (it == g_passthru_fds.end()) return -1;
+        fd = it->second;
+        g_passthru_fds.erase(it);
+    }
+    return Kernel::posix_close(fd);
+}
+
 
 // Vita/PS4 SceFiosOpAttr layout (64-bit). Confirmed against Vita SDK + OpenOrbis NIDs.
 struct FiosOpAttr {
@@ -154,7 +184,7 @@ s32 PS4_SYSV_ABI sceFiosFHOpenWithModeSync(const void* op_attr, s32* handle, con
 }
 
 s64 PS4_SYSV_ABI sceFiosFHReadSync(const void* op_attr, s32 handle, void* buffer, s64 size) {
-    const s64 read = Kernel::sceKernelRead(handle, buffer, static_cast<u64>(size));
+    const s64 read = Kernel::sceKernelRead(ResolveFiosFd(handle), buffer, static_cast<u64>(size));
     LOG_INFO(Lib_SysModule, "[FIOS-HLE][FHReadSync] handle={} size={} read={} buffer={} op_attr={}",
              handle, size, read, buffer, op_attr);
     return read;
@@ -162,7 +192,7 @@ s64 PS4_SYSV_ABI sceFiosFHReadSync(const void* op_attr, s32 handle, void* buffer
 
 s64 PS4_SYSV_ABI sceFiosFHPreadSync(const void* op_attr, s32 handle, void* buffer, s64 size,
                                     s64 offset) {
-    const s64 read = Kernel::sceKernelPread(handle, buffer, static_cast<u64>(size), offset);
+    const s64 read = Kernel::sceKernelPread(ResolveFiosFd(handle), buffer, static_cast<u64>(size), offset);
     LOG_INFO(Lib_SysModule,
              "[FIOS-HLE][FHPreadSync] handle={} offset={:#x} size={} read={} buffer={} op_attr={}",
              handle, offset, size, read, buffer, op_attr);
@@ -174,7 +204,7 @@ s32 PS4_SYSV_ABI sceFiosFHStatSync(const void* op_attr, s32 handle, FiosStat* st
         return -1;
     }
     Kernel::OrbisKernelStat kernel_stat{};
-    const s32 result = Kernel::sceKernelFstat(handle, &kernel_stat);
+    const s32 result = Kernel::sceKernelFstat(ResolveFiosFd(handle), &kernel_stat);
     if (result >= 0) {
         *stat = {};
         stat->size = kernel_stat.st_size;
@@ -191,14 +221,14 @@ s32 PS4_SYSV_ABI sceFiosFHStatSync(const void* op_attr, s32 handle, FiosStat* st
 
 s64 PS4_SYSV_ABI sceFiosFHGetSize(s32 handle) {
     Kernel::OrbisKernelStat stat{};
-    const s32 result = Kernel::sceKernelFstat(handle, &stat);
+    const s32 result = Kernel::sceKernelFstat(ResolveFiosFd(handle), &stat);
     const s64 size = result >= 0 ? stat.st_size : result;
     LOG_INFO(Lib_SysModule, "[FIOS-HLE][FHGetSize] handle={} size={}", handle, size);
     return size;
 }
 
 s64 PS4_SYSV_ABI sceFiosFHSeek(s32 handle, s64 offset, s32 whence) {
-    const s64 result = Kernel::posix_lseek(handle, offset, whence);
+    const s64 result = Kernel::posix_lseek(ResolveFiosFd(handle), offset, whence);
     LOG_INFO(Lib_SysModule, "[FIOS-HLE][FHSeek] handle={} offset={} whence={} result={}", handle,
              offset, whence, result);
     return result;
@@ -206,13 +236,39 @@ s64 PS4_SYSV_ABI sceFiosFHSeek(s32 handle, s64 offset, s32 whence) {
 
 s32 PS4_SYSV_ABI sceFiosIsValidHandle(s32 handle) {
     Kernel::OrbisKernelStat stat{};
-    const bool valid = Kernel::sceKernelFstat(handle, &stat) >= 0;
+    const bool valid = Kernel::sceKernelFstat(ResolveFiosFd(handle), &stat) >= 0;
     LOG_INFO(Lib_SysModule, "[FIOS-HLE][IsValidHandle] handle={} valid={}", handle, valid);
     return valid ? 1 : 0;
 }
 
+s32 PS4_SYSV_ABI sceFiosFilenoToFH(s32 descriptor) {
+    Kernel::OrbisKernelStat stat{};
+    if (descriptor < 0 || descriptor >= PassthruBase ||
+        Kernel::sceKernelFstat(descriptor, &stat) < 0) {
+        return -1;
+    }
+    std::lock_guard lock{g_fh_mutex};
+    if (g_next_passthru == std::numeric_limits<s32>::max()) {
+        return -1;
+    }
+    const s32 handle = g_next_passthru++;
+    g_passthru_fds.emplace(handle, descriptor);
+    return handle;
+}
+
+s32 PS4_SYSV_ABI sceFiosFHToFileno(s32 handle) {
+    const s32 fd = ResolveFiosFd(handle);
+    Kernel::OrbisKernelStat stat{};
+    return fd >= 0 && Kernel::sceKernelFstat(fd, &stat) >= 0 ? fd : -1;
+}
+
+void PS4_SYSV_ABI sceFiosDeallocatePassthruFH(s32 handle) {
+    std::lock_guard lock{g_fh_mutex};
+    g_passthru_fds.erase(handle);
+}
+
 s32 PS4_SYSV_ABI sceFiosFHCloseSync(const void* op_attr, s32 handle) {
-    const s32 result = Kernel::posix_close(handle);
+    const s32 result = CloseFiosHandle(handle);
     LOG_INFO(Lib_SysModule, "[FIOS-HLE][FHCloseSync] handle={} result={} op_attr={}", handle,
              result, op_attr);
     return result;
@@ -311,7 +367,7 @@ s64 PS4_SYSV_ABI sceFiosFHTell(s32 handle) {
 
 s64 PS4_SYSV_ABI sceFiosFHWriteSync(const void* op_attr, s32 handle, const void* buffer, s64 size) {
     static_cast<void>(op_attr);
-    const s64 written = Kernel::sceKernelWrite(handle, buffer, static_cast<u64>(size));
+    const s64 written = Kernel::sceKernelWrite(ResolveFiosFd(handle), buffer, static_cast<u64>(size));
     LOG_INFO(Lib_SysModule, "[FIOS-HLE][FHWriteSync] handle={} size={} written={}", handle, size,
              written);
     return written;
@@ -353,7 +409,7 @@ s32 PS4_SYSV_ABI sceFiosFHPread(const void* op_attr, s32 handle, void* buffer, s
     // the return value (positive on success, negative errno on failure), matching the Vita/
     // PS4 SceFiosOp convention rather than a separate out-param.
     LogOpAttr("FHPread", op_attr);
-    const s64 read = Kernel::sceKernelPread(handle, buffer, static_cast<u64>(size), offset);
+    const s64 read = Kernel::sceKernelPread(ResolveFiosFd(handle), buffer, static_cast<u64>(size), offset);
     const s32 op = CompleteAsyncOp(op_attr, read);
     LOG_INFO(Lib_SysModule,
              "[FIOS-HLE][FHPread] handle={} offset={:#x} size={} read={} op={} op_attr={}", handle,
@@ -363,7 +419,7 @@ s32 PS4_SYSV_ABI sceFiosFHPread(const void* op_attr, s32 handle, void* buffer, s
 
 s32 PS4_SYSV_ABI sceFiosFHRead(const void* op_attr, s32 handle, void* buffer, s64 size) {
     LogOpAttr("FHRead", op_attr);
-    const s64 read = Kernel::sceKernelRead(handle, buffer, static_cast<u64>(size));
+    const s64 read = Kernel::sceKernelRead(ResolveFiosFd(handle), buffer, static_cast<u64>(size));
     const s32 op = CompleteAsyncOp(op_attr, read);
     LOG_INFO(Lib_SysModule,
              "[FIOS-HLE][FHRead] handle={} size={} read={} op={} op_attr={}", handle, size, read,
@@ -428,9 +484,9 @@ s64 PS4_SYSV_ABI sceFiosOpGetActualCount(s32 op) {
 }
 
 s32 PS4_SYSV_ABI sceFiosOpIsDone(s32 op) {
-    // All ops complete synchronously, so every submitted op is already done.
-    LOG_INFO(Lib_SysModule, "[FIOS-HLE][OpIsDone] op={} (always done)", op);
-    return 1;
+    // All known ops complete inline; stale or invalid operations are not done.
+    std::lock_guard lock{g_op_mutex};
+    return g_op_actual_counts.contains(op) ? 1 : 0;
 }
 
 s32 PS4_SYSV_ABI sceFiosOpGetError(s32 op) {
@@ -453,7 +509,7 @@ s32 PS4_SYSV_ABI sceFiosOpDelete(s32 op) {
 s32 PS4_SYSV_ABI sceFiosFHClose(const void* op_attr, s32 handle) {
     // Async close: run synchronously and return a completed op handle.
     LogOpAttr("FHClose", op_attr);
-    const s32 result = Kernel::posix_close(handle);
+    const s32 result = CloseFiosHandle(handle);
     const s32 op = CompleteAsyncOp(op_attr, result >= 0 ? 0 : result);
     LOG_INFO(Lib_SysModule, "[FIOS-HLE][FHClose] handle={} result={} op={} op_attr={}", handle,
              result, op, op_attr);
@@ -547,13 +603,13 @@ s32 PS4_SYSV_ABI sceFiosFHPwrite(const void* op_attr, s32 handle, const void* bu
     // Prefer positioned write when available; fall back to seek+write.
     // sceKernelPwrite takes void* (non-const) for historical reasons.
     auto* writable = const_cast<void*>(buffer);
-    s64 written = Kernel::sceKernelPwrite(handle, writable, static_cast<u64>(size), offset);
+    s64 written = Kernel::sceKernelPwrite(ResolveFiosFd(handle), writable, static_cast<u64>(size), offset);
     if (written < 0) {
-        const s64 pos = Kernel::posix_lseek(handle, offset, 0 /*SEEK_SET*/);
+        const s64 pos = Kernel::posix_lseek(ResolveFiosFd(handle), offset, 0 /*SEEK_SET*/);
         if (pos < 0) {
             return static_cast<s32>(pos);
         }
-        written = Kernel::sceKernelWrite(handle, buffer, static_cast<u64>(size));
+        written = Kernel::sceKernelWrite(ResolveFiosFd(handle), buffer, static_cast<u64>(size));
     }
     const s32 op = written >= 0 ? AllocateOpHandle(written) : static_cast<s32>(written);
     LOG_INFO(Lib_SysModule,
@@ -636,6 +692,9 @@ s32 PS4_SYSV_ABI sceFiosStat(const void* op_attr, const char* path, FiosStat* st
 }
 
 void RegisterLib(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("8dzXU5GxsjI", "libSceFios2", 1, "libSceFios2", sceFiosFHToFileno);
+    LIB_FUNCTION("oRgsgfJY3Mc", "libSceFios2", 1, "libSceFios2", sceFiosFilenoToFH);
+    LIB_FUNCTION("+mfO27a-bEY", "libSceFios2", 1, "libSceFios2", sceFiosDeallocatePassthruFH);
     LIB_FUNCTION("wAKZ-det+yo", "libSceFios2", 1, "libSceFios2", sceFiosInitialize);
     LIB_FUNCTION("b44anV2D7K0", "libSceFios2", 1, "libSceFios2", sceFiosFHOpenSync);
     LIB_FUNCTION("w13Ojm7ON9o", "libSceFios2", 1, "libSceFios2", sceFiosFHOpenWithModeSync);
