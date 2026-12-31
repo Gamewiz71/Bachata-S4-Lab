@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstring>
+#include <cstdlib>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/libraries/error_codes.h"
@@ -9,6 +10,14 @@
 #include "libc_internal_str.h"
 
 namespace Libraries::LibcInternal {
+
+s32 PS4_SYSV_ABI internal_atoi(const char* s) { return static_cast<s32>(std::strtoll(s, nullptr, 10)); }
+s64 PS4_SYSV_ABI internal_atol(const char* s) { return std::strtoll(s, nullptr, 10); }
+s64 PS4_SYSV_ABI internal_atoll(const char* s) { return std::strtoll(s, nullptr, 10); }
+s32 PS4_SYSV_ABI internal_abs(s32 x) { return std::abs(x); }
+s64 PS4_SYSV_ABI internal_labs(s64 x) { return std::llabs(x); }
+s64 PS4_SYSV_ABI internal_llabs(s64 x) { return std::llabs(x); }
+
 
 // Deterministic C-locale classification, independent of host locale.
 s32 PS4_SYSV_ABI internal_isdigit(s32 c) { return c >= '0' && c <= '9'; }
@@ -99,6 +108,12 @@ const char* PS4_SYSV_ABI internal_strchr(const char* str, int c) {
 }
 
 void RegisterlibSceLibcInternalStr(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("fPxypibz2MY", "libSceLibcInternal", 1, "libSceLibcInternal", internal_atoi);
+    LIB_FUNCTION("+my9jdHCMIQ", "libSceLibcInternal", 1, "libSceLibcInternal", internal_atol);
+    LIB_FUNCTION("fLcU5G6Qrjs", "libSceLibcInternal", 1, "libSceLibcInternal", internal_atoll);
+    LIB_FUNCTION("Ye20uNnlglA", "libSceLibcInternal", 1, "libSceLibcInternal", internal_abs);
+    LIB_FUNCTION("xzZiQgReRGE", "libSceLibcInternal", 1, "libSceLibcInternal", internal_labs);
+    LIB_FUNCTION("rHRr+131ATY", "libSceLibcInternal", 1, "libSceLibcInternal", internal_llabs);
     LIB_FUNCTION("JWBr5N8zyNE", "libSceLibcInternal", 1, "libSceLibcInternal", internal_isdigit);
     LIB_FUNCTION("GcFKlTJEMkI", "libSceLibcInternal", 1, "libSceLibcInternal", internal_isupper);
     LIB_FUNCTION("KqYTqtSfGos", "libSceLibcInternal", 1, "libSceLibcInternal", internal_islower);
@@ -132,6 +147,12 @@ void RegisterlibSceLibcInternalStr(Core::Loader::SymbolsResolver* sym) {
 
 #ifdef SHADPS4_ENABLE_FEX_GUEST_CPU
 void RegisterFexLibcStrAliases(Core::Loader::SymbolsResolver* sym) {
+    LIB_FUNCTION("fPxypibz2MY", "libc", 1, "libc", internal_atoi);
+    LIB_FUNCTION("+my9jdHCMIQ", "libc", 1, "libc", internal_atol);
+    LIB_FUNCTION("fLcU5G6Qrjs", "libc", 1, "libc", internal_atoll);
+    LIB_FUNCTION("Ye20uNnlglA", "libc", 1, "libc", internal_abs);
+    LIB_FUNCTION("xzZiQgReRGE", "libc", 1, "libc", internal_labs);
+    LIB_FUNCTION("rHRr+131ATY", "libc", 1, "libc", internal_llabs);
     LIB_FUNCTION("JWBr5N8zyNE", "libc", 1, "libc", internal_isdigit);
     LIB_FUNCTION("GcFKlTJEMkI", "libc", 1, "libc", internal_isupper);
     LIB_FUNCTION("KqYTqtSfGos", "libc", 1, "libc", internal_islower);
