@@ -22,6 +22,14 @@ namespace Libraries::VideoOut {
 
 static std::unique_ptr<VideoOutDriver> driver;
 static std::atomic_uint32_t submit_flip_traces{};
+static std::atomic_bool first_buffer_registration{};
+static std::atomic_bool first_game_flip{};
+static void TraceFirstGameFlip(s32 index, s64 arg, bool eop) {
+    if (index >= 0 && !first_game_flip.exchange(true, std::memory_order_relaxed)) {
+        LOG_INFO(Lib_VideoOut, "BACHATA_FIRST_FRAME stage=guest_buffer_queued index={} arg={} eop={}",
+                 index, arg, eop);
+    }
+}
 static std::atomic_uint32_t eop_register_traces{};
 static std::atomic_uint32_t eop_irq_traces{};
 
@@ -141,7 +149,13 @@ s32 PS4_SYSV_ABI sceVideoOutRegisterBuffers(s32 handle, s32 startIndex, void* co
         return ORBIS_VIDEO_OUT_ERROR_INVALID_HANDLE;
     }
 
-    return driver->RegisterBuffers(port, startIndex, addresses, bufferNum, attribute);
+    const auto result = driver->RegisterBuffers(port, startIndex, addresses, bufferNum, attribute);
+    if (result >= 0 && bufferNum > 0 &&
+        !first_buffer_registration.exchange(true, std::memory_order_relaxed)) {
+        LOG_INFO(Lib_VideoOut, "BACHATA_FIRST_FRAME stage=buffers_registered start={} count={}",
+                 startIndex, bufferNum);
+    }
+    return result;
 }
 
 s32 PS4_SYSV_ABI sceVideoOutSetFlipRate(s32 handle, s32 rate) {
@@ -193,6 +207,7 @@ s32 PS4_SYSV_ABI sceVideoOutSubmitFlip(s32 handle, s32 bufferIndex, s32 flipMode
         return ORBIS_VIDEO_OUT_ERROR_FLIP_QUEUE_FULL;
     }
 
+    TraceFirstGameFlip(bufferIndex, flipArg, false);
     if (trace) {
         LOG_INFO(Lib_VideoOut, "BACHATA_FLIP_TRACE stage=guest_submit_accepted index={} arg={}",
                  bufferIndex, flipArg);
@@ -390,6 +405,7 @@ s32 sceVideoOutSubmitEopFlip(s32 handle, u32 buf_id, u32 mode, s64 flip_arg, voi
             }
             const auto result = driver->SubmitFlip(port, buf_id, flip_arg, true, lock_generation);
             ASSERT_MSG(result, "EOP flip submission failed");
+            if (result) TraceFirstGameFlip(static_cast<s32>(buf_id), flip_arg, true);
         });
 
     return ORBIS_OK;
