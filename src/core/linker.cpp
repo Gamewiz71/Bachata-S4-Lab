@@ -637,10 +637,12 @@ Module* Linker::FindByAddress(VAddr address) {
 }
 
 void Linker::Relocate(Module* module) {
+    u64 patched = 0, fallback = 0, failed = 0, skipped = 0;
     module->ForEachRelocation([&](elf_relocation* rel, u32 i, bool is_jmp_rel) {
         const u32 num_relocs = module->dynamic_info.relocation_table_size / sizeof(elf_relocation);
         const u32 bit_idx = (is_jmp_rel ? num_relocs : 0) + i;
         if (module->TestRelaBit(bit_idx)) {
+            ++skipped;
             return;
         }
         auto type = rel->GetType();
@@ -655,18 +657,19 @@ void Linker::Relocate(Module* module) {
         u64 rel_value = 0;
         Loader::SymbolType rel_sym_type = Loader::SymbolType::Unknown;
         std::string rel_name;
+        bool permanent = false;
 
         switch (type) {
         case R_X86_64_RELATIVE:
             rel_value = rel_base_virtual_addr + addend;
             rel_is_resolved = true;
-            module->SetRelaBit(bit_idx);
+            permanent = true;
             break;
         case R_X86_64_DTPMOD64:
             rel_value = static_cast<u64>(module->tls.modid);
             rel_is_resolved = true;
             rel_sym_type = Loader::SymbolType::Tls;
-            module->SetRelaBit(bit_idx);
+            permanent = true;
             break;
         case R_X86_64_GLOB_DAT:
         case R_X86_64_JUMP_SLOT:
@@ -699,14 +702,14 @@ void Linker::Relocate(Module* module) {
             switch (sym_bind) {
             case STB_LOCAL:
                 symbol_virtual_addr = rel_base_virtual_addr + sym.st_value;
-                module->SetRelaBit(bit_idx);
+                permanent = true;
                 break;
             case STB_GLOBAL:
             case STB_WEAK: {
                 rel_name = names_tlb + sym.st_name;
                 if (Resolve(rel_name, rel_sym_type, module, &symrec)) {
                     // Only set the rela bit if the symbol was actually resolved and not stubbed.
-                    module->SetRelaBit(bit_idx);
+                    permanent = true;
                 }
                 symbol_virtual_addr = symrec.virtual_address;
                 break;
@@ -723,6 +726,8 @@ void Linker::Relocate(Module* module) {
                 if (const auto* failure = std::get_if<GuestCpu::HleVeneerFailure>(&veneer)) {
                     LOG_ERROR(Core_Linker, "Unable to allocate FEX HLE veneer for {}: {}", symrec.name,
                               failure->error);
+                    symbol_virtual_addr = 0;
+                    permanent = false;
                 } else {
                     symbol_virtual_addr = std::get<u64>(veneer);
                 }
@@ -740,10 +745,19 @@ void Linker::Relocate(Module* module) {
 
         if (rel_is_resolved) {
             std::memcpy(reinterpret_cast<void*>(rel_virtual_addr), &rel_value, sizeof(rel_value));
+            if (permanent) {
+                module->SetRelaBit(bit_idx);
+                ++patched;
+            } else {
+                ++fallback;
+            }
         } else {
+            ++failed;
             LOG_INFO(Core_Linker, "Function not patched! {}", rel_name);
         }
     });
+    LOG_INFO(Core_Linker, "BACHATA_RELOCATION module={} patched={} fallback={} failed={} skipped={}",
+             module->file.string(), patched, fallback, failed, skipped);
 }
 
 bool Linker::Resolve(const std::string& name, Loader::SymbolType sym_type, Module* m,
